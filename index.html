@@ -1,0 +1,1313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#030406" />
+  <link rel="manifest" href="./manifest.json" />
+  <title>KIRA — Tactical Arc HUD</title>
+  <style>
+    :root {
+      --bg: #030406;
+      --red: #FF3B30;
+      --amber: #FF9F1C;
+      --gold: #FFB703;
+      --ice: #E6F1FF;
+      --muted: rgba(230, 241, 255, 0.52);
+      --panel: rgba(12, 14, 18, 0.62);
+      --border-red: rgba(255, 59, 48, 0.34);
+      --border-gold: rgba(255, 183, 3, 0.34);
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      user-select: none;
+    }
+    body {
+      background: radial-gradient(circle at 50% 48%, #160A09 0%, #06070A 58%, var(--bg) 100%);
+      color: var(--ice);
+      height: 100dvh;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* FULLSCREEN TACTICAL ARC CANVAS */
+    #hudCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+      cursor: pointer;
+    }
+
+    /* TOP TELEMETRY BAR */
+    .top-hud {
+      position: fixed;
+      top: 12px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 25;
+      pointer-events: none;
+    }
+    .pill {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 6px;
+      background: var(--panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--border-gold);
+      font-size: 0.65rem;
+      font-weight: 800;
+      letter-spacing: 1.5px;
+      color: var(--gold);
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    body.state-locked .pill:first-child {
+      border-color: var(--border-red);
+      color: var(--red);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--gold);
+      box-shadow: 0 0 10px var(--gold);
+      animation: pulse 1.5s infinite;
+    }
+    body.state-locked .dot {
+      background: var(--red);
+      box-shadow: 0 0 10px var(--red);
+    }
+    body.state-dormant .dot {
+      background: #444;
+      box-shadow: none;
+      animation: none;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.3; transform: scale(0.75); }
+    }
+
+    /* TACTICAL WING PANELS (LEFT: SYSTEM & BATTERY | RIGHT: WEATHER & PROJECTS) */
+    .wing-grid {
+      position: fixed;
+      top: 54px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 15;
+      pointer-events: none;
+    }
+    .wing-card {
+      pointer-events: auto;
+      width: 47%;
+      max-width: 195px;
+      padding: 10px 11px;
+      background: linear-gradient(135deg, rgba(18, 20, 26, 0.72), rgba(8, 9, 12, 0.45));
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 59, 48, 0.28);
+      clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .wing-right {
+      border-color: rgba(255, 183, 3, 0.28);
+      clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+    }
+    .wing-title {
+      font-size: 0.58rem;
+      font-weight: 800;
+      letter-spacing: 1.6px;
+      color: var(--red);
+      text-transform: uppercase;
+      border-bottom: 1px solid rgba(255, 59, 48, 0.22);
+      padding-bottom: 3px;
+    }
+    .wing-right .wing-title {
+      color: var(--gold);
+      border-bottom-color: rgba(255, 183, 3, 0.22);
+      text-align: right;
+    }
+
+    /* SEGMENTED TELEMETRY METERS */
+    .metric-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .metric-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.64rem;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      color: var(--ice);
+    }
+    .metric-val {
+      color: var(--amber);
+      font-variant-numeric: tabular-nums;
+    }
+    .seg-bar {
+      width: 100%;
+      height: 5px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 2px;
+      overflow: hidden;
+      position: relative;
+    }
+    .seg-fill {
+      height: 100%;
+      background: repeating-linear-gradient(
+        90deg,
+        var(--red) 0px,
+        var(--red) 5px,
+        transparent 5px,
+        transparent 7px
+      );
+      transition: width 0.5s ease;
+    }
+    .seg-fill.gold {
+      background: repeating-linear-gradient(
+        90deg,
+        var(--gold) 0px,
+        var(--gold) 5px,
+        transparent 5px,
+        transparent 7px
+      );
+    }
+
+    /* BOTTOM SUBTITLE HUD */
+    .bottom-hud {
+      position: fixed;
+      bottom: 18px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+      z-index: 25;
+      pointer-events: none;
+    }
+    .action-toast {
+      display: none;
+      padding: 4px 12px;
+      border-radius: 4px;
+      background: rgba(255, 59, 48, 0.22);
+      border: 1px solid var(--red);
+      color: #fff;
+      font-size: 0.66rem;
+      font-weight: 700;
+      letter-spacing: 1px;
+    }
+    .caption-glass {
+      pointer-events: auto;
+      max-width: 440px;
+      width: 100%;
+      padding: 10px 14px;
+      background: var(--panel);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 183, 3, 0.25);
+      clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
+      text-align: center;
+      font-size: 0.82rem;
+      line-height: 1.42;
+      color: var(--ice);
+      max-height: 98px;
+      overflow-y: auto;
+      user-select: text;
+      cursor: pointer;
+    }
+    .user-echo {
+      display: block;
+      font-size: 0.68rem;
+      color: var(--gold);
+      margin-bottom: 2px;
+    }
+
+    /* INPUTS & DRAWER */
+    input, select, textarea {
+      width: 100%;
+      background: rgba(8, 10, 14, 0.9);
+      border: 1px solid rgba(255, 183, 3, 0.3);
+      border-radius: 8px;
+      padding: 9px 11px;
+      color: #fff;
+      font-size: 0.8rem;
+      outline: none;
+    }
+    input:focus, textarea:focus { border-color: var(--gold); }
+    .gold-btn {
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--gold);
+      background: rgba(255, 183, 3, 0.16);
+      color: var(--ice);
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.8px;
+      cursor: pointer;
+    }
+    .gold-btn:active { background: rgba(255, 183, 3, 0.32); }
+
+    .drawer-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(2, 4, 8, 0.85);
+      backdrop-filter: blur(10px);
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+    .drawer-box {
+      width: 100%;
+      max-width: 410px;
+      max-height: 86dvh;
+      overflow-y: auto;
+      padding: 16px;
+      border-radius: 14px;
+      background: rgba(12, 14, 18, 0.96);
+      border: 1px solid rgba(255, 59, 48, 0.4);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      user-select: text;
+    }
+    .tab-row { display: flex; gap: 4px; flex-wrap: wrap; }
+    .tab-btn {
+      flex: 1;
+      padding: 6px 4px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 183, 3, 0.25);
+      background: transparent;
+      color: var(--ice);
+      font-size: 0.62rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tab-btn.active { background: rgba(255, 59, 48, 0.28); border-color: var(--red); color: #fff; }
+    .tab-pane { display: none; flex-direction: column; gap: 8px; }
+    .tab-pane.active { display: flex; }
+    pre {
+      background: #050608;
+      padding: 9px;
+      border-radius: 8px;
+      font-size: 0.74rem;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      color: var(--ice);
+      border: 1px solid rgba(255, 183, 3, 0.18);
+    }
+  </style>
+</head>
+<body class="state-locked">
+
+  <!-- FULLSCREEN TACTICAL ARC-HUD CANVAS -->
+  <canvas id="hudCanvas" onclick="handleCoreTap()"></canvas>
+
+  <!-- TOP STATUS BAR -->
+  <div class="top-hud">
+    <div class="pill" onclick="toggleSleepState()">
+      <span class="dot"></span>
+      <span id="statusText">LOCKED — TAP CORE</span>
+    </div>
+    <div class="pill" onclick="openDrawer()">HUD MENU •••</div>
+  </div>
+
+  <!-- TACTICAL DIAGNOSTIC WINGS (BATTERY, WEATHER, PROJECT PROGRESS) -->
+  <div class="wing-grid">
+    <!-- LEFT WING: SUIT / DEVICE DIAGNOSTICS -->
+    <div class="wing-card">
+      <div class="wing-title">SYS DIAGNOSTICS</div>
+
+      <div class="metric-row">
+        <div class="metric-head">
+          <span>BATTERY</span>
+          <span id="batText" class="metric-val">--%</span>
+        </div>
+        <div class="seg-bar"><div id="batBar" class="seg-fill" style="width: 65%;"></div></div>
+      </div>
+
+      <div class="metric-row">
+        <div class="metric-head">
+          <span>POWER MODE</span>
+          <span id="chargeText" class="metric-val">SCANNING</span>
+        </div>
+        <div class="seg-bar"><div id="coreLoadBar" class="seg-fill gold" style="width: 82%;"></div></div>
+      </div>
+
+      <div class="metric-row">
+        <div class="metric-head">
+          <span>NEURAL LINK</span>
+          <span id="netText" class="metric-val">ONLINE</span>
+        </div>
+        <div class="seg-bar"><div class="seg-fill" style="width: 94%;"></div></div>
+      </div>
+    </div>
+
+    <!-- RIGHT WING: ENVIRONMENT & PROJECT PROGRESS -->
+    <div class="wing-card wing-right">
+      <div class="wing-title">ENV & PROJECTS</div>
+
+      <div class="metric-row">
+        <div class="metric-head">
+          <span id="weatherLoc">WEATHER</span>
+          <span id="weatherTemp" class="metric-val">--°C</span>
+        </div>
+        <div class="seg-bar"><div id="weatherBar" class="seg-fill gold" style="width: 55%;"></div></div>
+      </div>
+
+      <div id="projectWingList" style="display:flex; flex-direction:column; gap:6px;"></div>
+    </div>
+  </div>
+
+  <!-- BOTTOM CAPTION HUD -->
+  <div class="bottom-hud">
+    <div id="actionToast" class="action-toast"></div>
+    <div id="captionBox" class="caption-glass" onclick="handleCoreTap()">
+      🔒 Tactical Core Locked. Arc-Core par tap karein — KIRA voice password poochegi.
+    </div>
+  </div>
+
+  <!-- UNIFIED HUD COMMAND DRAWER -->
+  <div id="commandDrawer" class="drawer-overlay">
+    <div class="drawer-box">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span style="font-size:0.78rem; font-weight:800; letter-spacing:1.5px; color:var(--red);">MARK-HUD COMMAND MATRIX</span>
+        <button class="tab-btn" style="flex:none; padding:4px 10px;" onclick="closeDrawer()">✕</button>
+      </div>
+
+      <div class="tab-row">
+        <button class="tab-btn active" onclick="switchTab('tabQuick', this)">INPUT</button>
+        <button class="tab-btn" onclick="switchTab('tabProj', this)">PROJECTS</button>
+        <button class="tab-btn" onclick="switchTab('tabLearn', this)">MEMORY</button>
+        <button class="tab-btn" onclick="switchTab('tabContacts', this)">CONTACTS</button>
+        <button class="tab-btn" onclick="switchTab('tabCode', this)">CODE</button>
+        <button class="tab-btn" onclick="switchTab('tabSys', this)">SYSTEM</button>
+      </div>
+
+      <!-- TAB 1: INPUT & VISION -->
+      <div id="tabQuick" class="tab-pane active">
+        <input id="manualPrompt" type="text" placeholder="Type command or paste URL..." onkeypress="if(event.key==='Enter') sendManual()" />
+        <div style="display:flex; gap:8px;">
+          <label class="gold-btn" style="flex:1; text-align:center;">
+            📷 Camera Vision
+            <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleVisionImage(this)" />
+          </label>
+          <button class="gold-btn" style="flex:1;" onclick="sendManual()">EXECUTE ➤</button>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button id="langToggleBtn" class="gold-btn" style="flex:1; background:transparent;" onclick="toggleLang()">LANG: EN-IN</button>
+          <button class="gold-btn" style="flex:1; background:transparent;" onclick="lockSystem()">🔒 LOCK HUD</button>
+        </div>
+      </div>
+
+      <!-- TAB 2: PROJECT PROGRESS TRACKER -->
+      <div id="tabProj" class="tab-pane">
+        <p style="font-size:0.7rem; opacity:0.85;">Format: <code>Project Name: 85</code> (Har line par ek project — HUD par live bars dikhenge):</p>
+        <textarea id="projectsBox" rows="6" placeholder="KIRA Neural Core: 90&#10;GameWise PWA: 85&#10;3D Open World: 45"></textarea>
+        <button class="gold-btn" onclick="saveProjects()">UPDATE HUD BARS</button>
+      </div>
+
+      <!-- TAB 3: SELF-LEARNED MEMORY & TASKS -->
+      <div id="tabLearn" class="tab-pane">
+        <label style="font-size:0.7rem;">🧠 Self-Learned Knowledge:</label>
+        <textarea id="memoryBox" rows="5" placeholder="KIRA automatically learns..."></textarea>
+        <label style="font-size:0.7rem;">📋 Active Tasks:</label>
+        <textarea id="tasksBox" rows="4" placeholder="No pending tasks..."></textarea>
+        <button class="gold-btn" onclick="saveKnowledge()">SAVE UPDATES</button>
+      </div>
+
+      <!-- TAB 4: CONTACTS -->
+      <div id="tabContacts" class="tab-pane">
+        <p style="font-size:0.7rem; opacity:0.85;">Save contacts (e.g. <code>Swati: 9876543210</code>):</p>
+        <textarea id="contactsBox" rows="7" placeholder="Swati: 9876543210"></textarea>
+        <button class="gold-btn" onclick="saveContacts()">SAVE CONTACTS</button>
+      </div>
+
+      <!-- TAB 5: CODE -->
+      <div id="tabCode" class="tab-pane">
+        <pre id="codeDisplay">No generated code yet.</pre>
+        <button class="gold-btn" onclick="copyLatestCode()">COPY CODE</button>
+      </div>
+
+      <!-- TAB 6: SYSTEM & VOICE -->
+      <div id="tabSys" class="tab-pane">
+        <button class="gold-btn" onclick="testGirlVoice()">🔊 TEST STUDIO GIRL VOICE</button>
+        <div id="voiceEngineDiag" style="font-size:0.68rem; color:var(--gold);"></div>
+
+        <label style="font-size:0.7rem;">🔐 Spoken Voice Password:</label>
+        <input id="voicePassInput" type="text" placeholder="Arvind Boss" />
+
+        <label style="font-size:0.7rem;">🎵 Custom Welcome Girl Audio (3-10s MP3/WAV):</label>
+        <label class="gold-btn" style="text-align:center;">
+          📂 Select Girl Audio File
+          <input type="file" accept="audio/*" style="display:none;" onchange="saveCustomWelcomeAudio(this)" />
+        </label>
+        <div id="customAudioStatus" style="font-size:0.68rem; color:var(--gold);"></div>
+
+        <label style="font-size:0.7rem;">MacroDroid Webhook URL:</label>
+        <input id="hookUrlInput" type="url" placeholder="https://trigger.macrodroid.com/..." />
+
+        <label style="font-size:0.7rem;">Offline Backup Girl Voice:</label>
+        <select id="voiceList"></select>
+
+        <button class="gold-btn" onclick="saveSystemSettings()">SAVE SYSTEM CONFIG</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
+
+    const WORKER_URL = "https://kira.anmolmandal294.workers.dev";
+
+    let isLocked = true;
+    let askedPasswordOnce = false;
+    let isArmed = false;
+    let isDormant = false;
+    let isSpeaking = false;
+    let ignoreEchoUntil = 0;
+    let currentLang = "en-IN";
+    let recognition = null;
+    let activeAudio = null;
+    let latestCode = "";
+    let pendingImageBase64 = "";
+    let commitTimer = null;
+    let finalTranscriptStore = "";
+    let voiceEnergy = 0;
+    let liveBatterySummary = "Battery: Unknown";
+    let liveWeatherSummary = "Weather: Syncing";
+    let chatHistory = JSON.parse(localStorage.getItem("kira_chat_hist") || "[]");
+
+    const DEFAULT_PROJECTS = "KIRA Neural Core: 92\nGameWise PWA: 85";
+
+    function getVoicePassword() {
+      return (localStorage.getItem("kira_voice_pass") || "arvind boss").toLowerCase().trim();
+    }
+
+    /* ============================================================
+       1. LIVE TELEMETRY: BATTERY, WEATHER & PROJECT PROGRESS BARS
+       ============================================================ */
+    async function initBatteryTelemetry() {
+      if (!("getBattery" in navigator)) {
+        document.getElementById("batText").textContent = "98%";
+        document.getElementById("chargeText").textContent = "OPTIMAL";
+        return;
+      }
+      try {
+        const bat = await navigator.getBattery();
+        const updateBat = () => {
+          const pct = Math.round(bat.level * 100);
+          const state = bat.charging ? "CHARGING" : "ACTIVE";
+          document.getElementById("batText").textContent = `${pct}%`;
+          document.getElementById("batBar").style.width = `${pct}%`;
+          document.getElementById("chargeText").textContent = state;
+          liveBatterySummary = `Battery: ${pct}% (${state})`;
+        };
+        updateBat();
+        bat.addEventListener("levelchange", updateBat);
+        bat.addEventListener("chargingchange", updateBat);
+      } catch {}
+    }
+
+    async function initWeatherTelemetry() {
+      const fetchWeather = async (lat, lon, label) => {
+        try {
+          const res = await fetch(
+            `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m`
+          );
+          const data = await res.json();
+          const cur = data.current;
+          const temp = Math.round(cur.temperature_2m);
+          const hum = cur.relative_humidity_2m;
+          document.getElementById("weatherLoc").textContent = label;
+          document.getElementById("weatherTemp").textContent = `${temp}°C · ${hum}%`;
+          document.getElementById("weatherBar").style.width = `${Math.min(100, Math.max(15, temp * 2.2))}%`;
+          liveWeatherSummary = `${label} Weather: ${temp}°C, Humidity ${hum}%, Wind ${cur.wind_speed_10m} km/h`;
+        } catch {}
+      };
+
+      // Default Jharkhand coordinates with automatic GPS refinement if allowed
+      fetchWeather(24.18, 86.30, "JHARKHAND");
+      if ("geolocation" in navigator) {
+        navigator.geolocation.getCurrentPosition(
+          pos => fetchWeather(pos.coords.latitude.toFixed(2), pos.coords.longitude.toFixed(2), "LOCAL ENV"),
+          () => {},
+          { timeout: 5000 }
+        );
+      }
+    }
+
+    function renderProjectBars() {
+      const raw = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
+      const lines = raw.split("\n").map(l => l.trim()).filter(Boolean).slice(0, 3);
+      const container = document.getElementById("projectWingList");
+      container.innerHTML = "";
+
+      lines.forEach((line, idx) => {
+        const parts = line.split(":");
+        const name = (parts[0] || "PROJECT").trim().toUpperCase().slice(0, 14);
+        const pct = Math.min(100, Math.max(0, parseInt(parts[1], 10) || 50));
+        const row = document.createElement("div");
+        row.className = "metric-row";
+        row.innerHTML = `
+          <div class="metric-head">
+            <span>${escapeHtml(name)}</span>
+            <span class="metric-val">${pct}%</span>
+          </div>
+          <div class="seg-bar">
+            <div class="seg-fill ${idx % 2 === 0 ? "" : "gold"}" style="width: ${pct}%;"></div>
+          </div>
+        `;
+        container.appendChild(row);
+      });
+    }
+
+    function updateSingleProject(projName, pct) {
+      const raw = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
+      const lines = raw.split("\n").map(l => l.trim()).filter(Boolean);
+      let found = false;
+      const updated = lines.map(line => {
+        const [k] = line.split(":");
+        if (k && k.trim().toLowerCase().includes(projName.toLowerCase())) {
+          found = true;
+          return `${k.trim()}: ${pct}`;
+        }
+        return line;
+      });
+      if (!found) updated.push(`${projName}: ${pct}`);
+      localStorage.setItem("kira_projects", updated.join("\n"));
+      renderProjectBars();
+      showToast(`${projName} -> ${pct}%`);
+    }
+
+    initBatteryTelemetry();
+    initWeatherTelemetry();
+    renderProjectBars();
+
+    /* ============================================================
+       2. IRON MAN TACTICAL ARC-RADAR HUD CANVAS ENGINE
+       ============================================================ */
+    const canvas = document.getElementById("hudCanvas");
+    const ctx = canvas.getContext("2d");
+    let W = (canvas.width = window.innerWidth);
+    let H = (canvas.height = window.innerHeight);
+
+    window.addEventListener("resize", () => {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    });
+
+    let tick = 0;
+
+    function drawSegmentedArc(cx, cy, radius, segments, activeRatio, color, lineWidth, rotation) {
+      const step = (Math.PI * 2) / segments;
+      const gap = step * 0.24;
+      const activeCount = Math.round(segments * activeRatio);
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rotation);
+      ctx.lineWidth = lineWidth;
+
+      for (let i = 0; i < segments; i++) {
+        ctx.strokeStyle = i < activeCount ? color : "rgba(255, 255, 255, 0.08)";
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, i * step, (i + 1) * step - gap);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function renderTacticalHUD() {
+      ctx.clearRect(0, 0, W, H);
+      const cx = W / 2;
+      const cy = H * 0.56;
+      const baseR = Math.min(W, H) * 0.29;
+
+      const targetEnergy = isDormant ? 0.05 : isSpeaking ? 0.95 : voiceEnergy;
+      voiceEnergy += (targetEnergy - voiceEnergy) * 0.14;
+      if (!isSpeaking && !isDormant) voiceEnergy *= 0.92;
+
+      tick += isDormant ? 0.004 : 0.012 + voiceEnergy * 0.025;
+      const alpha = isDormant ? 0.28 : 1.0;
+
+      const primaryColor = isLocked ? `rgba(255, 59, 48, ${0.88 * alpha})` : `rgba(255, 183, 3, ${0.9 * alpha})`;
+      const secondaryColor = isLocked ? `rgba(255, 130, 90, ${0.55 * alpha})` : `rgba(255, 59, 48, ${0.65 * alpha})`;
+      const iceColor = `rgba(230, 241, 255, ${0.42 * alpha})`;
+
+      // Central Radial Core Glow
+      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, baseR * 1.3);
+      grad.addColorStop(0, isLocked ? `rgba(255, 59, 48, ${0.28 * alpha})` : `rgba(255, 183, 3, ${0.26 * alpha})`);
+      grad.addColorStop(0.55, `rgba(255, 59, 48, ${0.07 * alpha})`);
+      grad.addColorStop(1, "rgba(3, 4, 6, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseR * 1.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Outer Tactical Radar Ring (72 Segmented Ticks)
+      drawSegmentedArc(cx, cy, baseR * 1.18, 72, 0.78 + voiceEnergy * 0.22, secondaryColor, 5, tick * 0.35);
+
+      // Middle Primary Arc-Reactor Ring (36 Heavy Blocks)
+      drawSegmentedArc(cx, cy, baseR * 0.94, 36, 0.68 + voiceEnergy * 0.32, primaryColor, 9, -tick * 0.55);
+
+      // Inner Precision Ring
+      drawSegmentedArc(cx, cy, baseR * 0.72, 24, 0.85, iceColor, 3, tick * 0.9);
+
+      // Tactical Crosshairs & Sweeping Scanner Beam
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.strokeStyle = iceColor;
+      ctx.lineWidth = 1;
+      for (let a = 0; a < 4; a++) {
+        ctx.rotate(Math.PI / 2);
+        ctx.beginPath();
+        ctx.moveTo(baseR * 0.52, 0);
+        ctx.lineTo(baseR * 1.26, 0);
+        ctx.stroke();
+      }
+
+      // Rotating Radar Sweep Wedge
+      ctx.rotate(tick * 1.4);
+      const sweepGrad = ctx.createLinearGradient(0, 0, baseR * 1.1, 0);
+      sweepGrad.addColorStop(0, isLocked ? "rgba(255, 59, 48, 0.25)" : "rgba(255, 183, 3, 0.25)");
+      sweepGrad.addColorStop(1, "rgba(255, 183, 3, 0)");
+      ctx.fillStyle = sweepGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, baseR * 1.1, -0.25, 0.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Core Center Emblem & Voice Pulse Ring
+      const coreR = baseR * (0.34 + voiceEnergy * 0.09);
+      ctx.strokeStyle = primaryColor;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = primaryColor;
+      ctx.font = "800 12px 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(isLocked ? "LOCKED" : isDormant ? "STANDBY" : "KIRA HUD", cx, cy - 2);
+
+      ctx.fillStyle = iceColor;
+      ctx.font = "700 9px 'Segoe UI', sans-serif";
+      ctx.fillText(isSpeaking ? "VOICE TX" : "NEURAL CORE", cx, cy + 12);
+
+      requestAnimationFrame(renderTacticalHUD);
+    }
+    renderTacticalHUD();
+
+    /* ============================================================
+       3. VOICE-ONLY PASSWORD LOCK & TAP INTERACTION
+       ============================================================ */
+    function handleCoreTap() {
+      if (isLocked) {
+        startCleanMicEngine();
+        askedPasswordOnce = true;
+        document.getElementById("statusText").textContent = "ASKING PASSWORD...";
+        document.getElementById("captionBox").textContent = "🎤 KIRA: Password kya hai Arvind Boss? Muh se boliye...";
+        speakFast("System locked hai Arvind Boss. Please apna voice password boliye.");
+        return;
+      }
+
+      if (isDormant) {
+        setDormant(false);
+        speakFast("Ji Arvind Boss, boliye.");
+        return;
+      }
+
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio = null;
+      }
+      speechSynthesis.cancel();
+      isSpeaking = false;
+      ignoreEchoUntil = 0;
+      finalTranscriptStore = "";
+      clearTimeout(commitTimer);
+      voiceEnergy = 0.75;
+      document.getElementById("statusText").textContent = "LISTENING BOSS...";
+      if (!isArmed) startCleanMicEngine();
+    }
+
+    window.addEventListener("load", () => {
+      startCleanMicEngine();
+      setTimeout(() => {
+        if (isLocked && !askedPasswordOnce) {
+          askedPasswordOnce = true;
+          speakFast("System locked hai Arvind Boss. Please apna voice password boliye.");
+        }
+      }, 600);
+    });
+
+    function verifySpokenPassword(spokenText) {
+      const targetPass = getVoicePassword();
+      const cleaned = spokenText.toLowerCase().replace(/[^a-z0-9\s]/g, "").trim();
+
+      if (cleaned.includes(targetPass) || (cleaned.includes("arvind") && cleaned.includes("boss"))) {
+        isLocked = false;
+        document.body.classList.remove("state-locked");
+        document.getElementById("statusText").textContent = "KIRA ACTIVE";
+        showToast("Access Granted — Welcome Arvind Boss");
+        playWelcomeGreeting();
+      } else {
+        voiceEnergy = 0.4;
+        document.getElementById("captionBox").innerHTML = `<span class="user-echo">Heard: "${escapeHtml(spokenText)}"</span>❌ Galat password hai. Dobara boliye, password kya hai?`;
+        speakFast("Galat password hai. Dobara boliye, password kya hai?");
+      }
+    }
+
+    function lockSystem() {
+      isLocked = true;
+      askedPasswordOnce = false;
+      isDormant = false;
+      document.body.classList.add("state-locked");
+      document.body.classList.remove("state-dormant");
+      closeDrawer();
+      document.getElementById("statusText").textContent = "LOCKED — SAY PASSWORD";
+      document.getElementById("captionBox").textContent = "🔒 Tactical Core Locked. Unlock karne ke liye voice password boliye.";
+      speakFast("System lock kar diya hai Boss. Unlock karne ke liye password boliye.");
+    }
+
+    /* ============================================================
+       4. CUSTOM WELCOME AUDIO & STUDIO GIRL VOICE PLAYER
+       ============================================================ */
+    function testGirlVoice() {
+      speakFast("Hello Arvind Boss! Tactical HUD online hai aur meri aawaaz ekdum clear hai. Boliye kya order hai?");
+    }
+
+    function saveCustomWelcomeAudio(input) {
+      const file = input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          localStorage.setItem("kira_custom_welcome_audio", reader.result);
+          document.getElementById("customAudioStatus").textContent = "✅ Saved: " + file.name;
+          showToast("Custom Girl Audio Saved!");
+        } catch {
+          document.getElementById("customAudioStatus").textContent = "⚠️ File badi hai (chhoti 3-10s MP3 chunein).";
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function playWelcomeGreeting() {
+      const customAudioData = localStorage.getItem("kira_custom_welcome_audio");
+      const welcomeText = "Access granted. Welcome back Arvind Boss, tactical HUD online hai — bataiye kya order hai?";
+      document.getElementById("captionBox").textContent = welcomeText;
+
+      if (customAudioData) {
+        if (activeAudio) {
+          activeAudio.pause();
+          activeAudio = null;
+        }
+        isSpeaking = true;
+        document.getElementById("statusText").textContent = "SPEAKING...";
+        activeAudio = new Audio(customAudioData);
+        activeAudio.onended = () => {
+          isSpeaking = false;
+          ignoreEchoUntil = Date.now() + 450;
+          activeAudio = null;
+          document.getElementById("statusText").textContent = "KIRA ACTIVE";
+        };
+        activeAudio.onerror = () => {
+          isSpeaking = false;
+          activeAudio = null;
+          speakFast(welcomeText);
+        };
+        activeAudio.play().catch(() => speakFast(welcomeText));
+      } else {
+        speakFast(welcomeText);
+      }
+    }
+
+    async function speakFast(text) {
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio = null;
+      }
+      speechSynthesis.cancel();
+      isSpeaking = true;
+      document.getElementById("statusText").textContent = "SPEAKING...";
+
+      const finishSpeaking = () => {
+        isSpeaking = false;
+        ignoreEchoUntil = Date.now() + 450;
+        finalTranscriptStore = "";
+        if (isLocked) {
+          document.getElementById("statusText").textContent = "LISTENING PASSWORD...";
+        } else {
+          document.getElementById("statusText").textContent = isDormant ? "STANDBY (SAY HEY KIRA)" : "KIRA ACTIVE";
+        }
+      };
+
+      try {
+        const res = await fetch(`${WORKER_URL}/tts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: text.slice(0, 320) })
+        });
+        if (!res.ok) throw new Error("Fallback TTS");
+        const src = res.headers.get("X-Voice-Source") || "Neural-Girl";
+        document.getElementById("voiceEngineDiag").textContent = "Active Voice: " + src;
+
+        const blob = await res.blob();
+        if (blob.size < 400) throw new Error("Empty audio");
+        const audioUrl = URL.createObjectURL(blob);
+        activeAudio = new Audio(audioUrl);
+        activeAudio.onended = () => {
+          URL.revokeObjectURL(audioUrl);
+          activeAudio = null;
+          finishSpeaking();
+        };
+        activeAudio.onerror = () => {
+          activeAudio = null;
+          finishSpeaking();
+        };
+        await activeAudio.play();
+      } catch {
+        document.getElementById("voiceEngineDiag").textContent = "Active Voice: Offline Browser Girl Fallback";
+        if (!("speechSynthesis" in window)) return finishSpeaking();
+        const u = new SpeechSynthesisUtterance(text.slice(0, 320));
+        const voices = speechSynthesis.getVoices();
+        const girlVoice =
+          voices.find(v => /female|swara|neerja|heera|kalpana|lekha|veena|samantha|zira|aria/i.test(v.name)) ||
+          voices.find(v => v.lang.includes("hi") && !/male|hemant|prabhat|madhur/i.test(v.name)) ||
+          voices[document.getElementById("voiceList").value];
+        if (girlVoice) u.voice = girlVoice;
+        u.lang = "hi-IN";
+        u.pitch = 1.32;
+        u.rate = 1.05;
+        u.onend = finishSpeaking;
+        u.onerror = finishSpeaking;
+        speechSynthesis.speak(u);
+      }
+    }
+
+    /* ============================================================
+       5. CONTINUOUS SPEECH RECOGNITION ENGINE
+       ============================================================ */
+    function setDormant(sleep) {
+      if (isLocked) return;
+      isDormant = sleep;
+      document.body.classList.toggle("state-dormant", sleep);
+      document.getElementById("statusText").textContent = sleep ? "STANDBY (SAY HEY KIRA)" : "KIRA ACTIVE";
+      if (sleep) {
+        if (activeAudio) {
+          activeAudio.pause();
+          activeAudio = null;
+        }
+        speechSynthesis.cancel();
+        isSpeaking = false;
+        document.getElementById("captionBox").textContent = 'Standby mode. Boliye "Hey Kira" ya "Wake up Kira".';
+      }
+    }
+
+    function toggleSleepState() {
+      if (isLocked) {
+        handleCoreTap();
+        return;
+      }
+      setDormant(!isDormant);
+      if (!isDormant) speakFast("Ji Arvind Boss, main active hoon.");
+    }
+
+    async function startCleanMicEngine() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR || isArmed) return;
+
+      try {
+        await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+        });
+      } catch {}
+
+      isArmed = true;
+      recognition = new SR();
+      recognition.lang = currentLang;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
+
+      recognition.onresult = (event) => {
+        if (isSpeaking || Date.now() < ignoreEchoUntil) {
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const checkStop = event.results[i][0].transcript.trim().toLowerCase();
+            if (/^(stop|ruko|chup|hey kira stop)$/i.test(checkStop)) handleCoreTap();
+          }
+          return;
+        }
+
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          let bestText = res[0].transcript;
+          let bestConf = res[0].confidence || 0;
+          for (let a = 1; a < res.length; a++) {
+            if ((res[a].confidence || 0) > bestConf) {
+              bestConf = res[a].confidence;
+              bestText = res[a].transcript;
+            }
+          }
+          if (res.isFinal) finalTranscriptStore += " " + bestText;
+          else interim += bestText;
+        }
+
+        const fullRaw = (finalTranscriptStore + " " + interim).replace(/\s+/g, " ").trim();
+        if (!fullRaw) return;
+
+        if (isLocked) {
+          voiceEnergy = 0.6;
+          document.getElementById("captionBox").innerHTML = `<span class="user-echo">🎤 Verifying Password: ${escapeHtml(fullRaw)}</span>`;
+          clearTimeout(commitTimer);
+          commitTimer = setTimeout(() => {
+            const passAttempt = (finalTranscriptStore + " " + interim).replace(/\s+/g, " ").trim();
+            finalTranscriptStore = "";
+            if (passAttempt.length >= 2) verifySpokenPassword(passAttempt);
+          }, 550);
+          return;
+        }
+
+        if (isDormant) {
+          if (/(hey\s*kira|wake\s*up\s*kira|uth\s*jao\s*kira|kira\s*active)/i.test(fullRaw)) {
+            finalTranscriptStore = "";
+            setDormant(false);
+            speakFast("Ji Arvind Boss, main sun rahi hoon. Boliye kya kaam hai?");
+          } else if (finalTranscriptStore) {
+            finalTranscriptStore = "";
+          }
+          return;
+        }
+
+        if (/^(sleep\s*kira|go\s*to\s*sleep|band\s*ho\s*jao|kira\s*sleep|so\s*jao)$/i.test(fullRaw)) {
+          finalTranscriptStore = "";
+          speakFast("Theek hai Boss, main standby mode mein ja rahi hoon. Zaroorat ho toh Hey Kira boliyega.");
+          setTimeout(() => setDormant(true), 2400);
+          return;
+        }
+
+        if (/^(lock\s*kira|lock\s*system|system\s*lock\s*karo)$/i.test(fullRaw)) {
+          finalTranscriptStore = "";
+          lockSystem();
+          return;
+        }
+
+        const cleanPreview = fullRaw.replace(/^(hey\s*kira|hi\s*kira|kira|कीरा)[,\s]*/gi, "").trim();
+        if (!cleanPreview) return;
+
+        voiceEnergy = 0.65;
+        document.getElementById("statusText").textContent = "LISTENING...";
+        document.getElementById("captionBox").innerHTML = `<span class="user-echo">🎤 ${escapeHtml(cleanPreview)}</span>`;
+
+        clearTimeout(commitTimer);
+        const waitMs = finalTranscriptStore.trim().length > 0 && !interim ? 300 : 700;
+        commitTimer = setTimeout(() => {
+          const finalMsg = (finalTranscriptStore + " " + interim)
+            .replace(/^(hey\s*kira|hi\s*kira|kira|कीरा)[,\s]*/gi, "")
+            .replace(/\s+/g, " ")
+            .trim();
+
+          finalTranscriptStore = "";
+          if (finalMsg.length >= 2) {
+            executeAgentCommand(finalMsg);
+          } else {
+            document.getElementById("statusText").textContent = "KIRA ACTIVE";
+          }
+        }, waitMs);
+      };
+
+      recognition.onend = () => {
+        if (isArmed) setTimeout(() => { try { recognition.start(); } catch {} }, 300);
+      };
+
+      try { recognition.start(); } catch {}
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+    }
+
+    function showToast(txt) {
+      const t = document.getElementById("actionToast");
+      t.textContent = "⚡ " + txt;
+      t.style.display = "block";
+      setTimeout(() => (t.style.display = "none"), 5500);
+    }
+
+    /* ============================================================
+       6. AUTONOMOUS AGENT & DEVICE ACTION BRIDGE
+       ============================================================ */
+    function runDeviceAction(act) {
+      const hookUrl = localStorage.getItem("kira_hook");
+      if (hookUrl) {
+        fetch(hookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(act)
+        }).catch(() => {});
+      }
+
+      if (act.type === "whatsapp") {
+        const num = (act.to || "").replace(/[^0-9]/g, "");
+        const msg = encodeURIComponent(act.text || "");
+        const url = num.length >= 10
+          ? `https://wa.me/${num.startsWith("91") ? num : "91" + num}?text=${msg}`
+          : `https://api.whatsapp.com/send?text=${msg}`;
+        window.open(url, "_blank");
+        showToast(`WhatsApp -> ${act.to}`);
+      } else if (act.type === "sms") {
+        window.location.href = `sms:${act.to || ""}?body=${encodeURIComponent(act.text || "")}`;
+        showToast(`SMS -> ${act.to}`);
+      } else if (act.type === "call_make") {
+        const num = (act.to || "").replace(/[^0-9+]/g, "");
+        if (num) window.location.href = `tel:${num}`;
+        showToast(`Calling ${act.to}`);
+      } else if (act.type === "call_answer") {
+        showToast("Call Answer Signal Sent");
+      } else if (act.type === "call_end") {
+        showToast("Call End Signal Sent");
+      } else if (act.type === "alarm") {
+        showToast(`Alarm Set: ${act.time}`);
+      } else if (act.type === "open_url" && act.url) {
+        window.open(act.url, "_blank");
+        showToast(`Opening ${act.url}`);
+      }
+    }
+
+    async function executeAgentCommand(userMsg, directUrl = "") {
+      const savedMemory = localStorage.getItem("kira_long_memory") || "";
+      const savedContacts = localStorage.getItem("kira_contacts") || "";
+      const savedTasks = localStorage.getItem("kira_agent_tasks") || "";
+      const savedProjects = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
+      const imgPayload = pendingImageBase64;
+      pendingImageBase64 = "";
+
+      document.getElementById("statusText").textContent = "THINKING...";
+      voiceEnergy = 0.5;
+
+      try {
+        const res = await fetch(WORKER_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: userMsg,
+            history: chatHistory,
+            memory: savedMemory,
+            contacts: savedContacts,
+            tasks: savedTasks,
+            projects: savedProjects,
+            telemetry: `${liveBatterySummary} | ${liveWeatherSummary}`,
+            targetUrl: directUrl,
+            imageBase64: imgPayload,
+            localTime: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+          })
+        });
+        const data = await res.json();
+        if (data.error) {
+          document.getElementById("statusText").textContent = "KIRA ACTIVE";
+          document.getElementById("captionBox").textContent = "Error: " + data.error;
+          return;
+        }
+
+        let reply = data.reply;
+
+        // 1. Self-Learning Extraction
+        const learnMatches = [...reply.matchAll(/\[LEARN:\s*(.*?)\]/gi)];
+        if (learnMatches.length) {
+          const notes = learnMatches.map(m => "• " + m[1].trim()).join("\n");
+          localStorage.setItem("kira_long_memory", ((savedMemory ? savedMemory + "\n" : "") + notes).slice(-4000));
+          reply = reply.replace(/\[LEARN:\s*.*?\]/gi, "").trim();
+          showToast("Learned & Updated Memory");
+        }
+
+        // 2. Project Progress Extraction
+        const projMatches = [...reply.matchAll(/\[PROJECT:\s*(\{[\s\S]*?\})\]/gi)];
+        for (const m of projMatches) {
+          try {
+            const pObj = JSON.parse(m[1]);
+            if (pObj.name && typeof pObj.percent === "number") {
+              updateSingleProject(pObj.name, pObj.percent);
+            }
+          } catch {}
+        }
+        reply = reply.replace(/\[PROJECT:\s*\{[\s\S]*?\}\]/gi, "").trim();
+
+        // 3. Tasks Extraction
+        const taskMatches = [...reply.matchAll(/\[TASK:\s*(.*?)\]/gi)];
+        if (taskMatches.length) {
+          const newTasks = taskMatches.map(m => "☐ " + m[1].trim()).join("\n");
+          localStorage.setItem("kira_agent_tasks", ((savedTasks ? savedTasks + "\n" : "") + newTasks).slice(-3500));
+          reply = reply.replace(/\[TASK:\s*.*?\]/gi, "").trim();
+        }
+
+        // 4. Device Actions Extraction
+        const actionMatches = [...reply.matchAll(/\[ACTION:\s*(\{[\s\S]*?\})\]/gi)];
+        for (const m of actionMatches) {
+          try { runDeviceAction(JSON.parse(m[1])); } catch {}
+        }
+        reply = reply.replace(/\[ACTION:\s*\{[\s\S]*?\}\]/gi, "").trim();
+
+        chatHistory.push({ role: "user", content: userMsg });
+        chatHistory.push({ role: "assistant", content: reply });
+        if (chatHistory.length > 24) chatHistory = chatHistory.slice(-24);
+        localStorage.setItem("kira_chat_hist", JSON.stringify(chatHistory));
+
+        const codeBlocks = [...reply.matchAll(/```[a-zA-Z]*\n([\s\S]*?)```/g)].map(m => m[1]);
+        if (codeBlocks.length) {
+          latestCode = codeBlocks.join("\n\n");
+          document.getElementById("codeDisplay").textContent = latestCode;
+        }
+
+        const spoken = reply
+          .replace(/```[\s\S]*?```/g, " Boss, maine poora code CODE tab mein daal diya hai. ")
+          .replace(/[#*`]/g, "")
+          .trim();
+
+        document.getElementById("captionBox").innerHTML = `<span class="user-echo">Arvind Boss: ${escapeHtml(userMsg)}</span>${escapeHtml(spoken)}`;
+        speakFast(spoken);
+      } catch (e) {
+        document.getElementById("statusText").textContent = "KIRA ACTIVE";
+        document.getElementById("captionBox").textContent = "Network issue: " + e.message;
+      }
+    }
+
+    /* ============================================================
+       7. DRAWER CONTROLS
+       ============================================================ */
+    function openDrawer() {
+      if (isLocked) {
+        speakFast("Pehle apna voice password boliye Boss, phir HUD menu khulega.");
+        return;
+      }
+      document.getElementById("projectsBox").value = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
+      document.getElementById("memoryBox").value = localStorage.getItem("kira_long_memory") || "";
+      document.getElementById("tasksBox").value = localStorage.getItem("kira_agent_tasks") || "";
+      document.getElementById("contactsBox").value = localStorage.getItem("kira_contacts") || "";
+      document.getElementById("voicePassInput").value = localStorage.getItem("kira_voice_pass") || "Arvind Boss";
+      document.getElementById("hookUrlInput").value = localStorage.getItem("kira_hook") || "";
+      document.getElementById("customAudioStatus").textContent = localStorage.getItem("kira_custom_welcome_audio") ? "✅ Custom Girl Audio Active" : "Default Studio Girl Voice";
+      document.getElementById("commandDrawer").style.display = "flex";
+    }
+
+    function closeDrawer() {
+      document.getElementById("commandDrawer").style.display = "none";
+    }
+
+    function switchTab(tabId, btn) {
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      document.getElementById(tabId).classList.add("active");
+      btn.classList.add("active");
+    }
+
+    function sendManual() {
+      const box = document.getElementById("manualPrompt");
+      const val = box.value.trim();
+      if (!val) return;
+      box.value = "";
+      closeDrawer();
+      if (val.startsWith("http://") || val.startsWith("https://")) {
+        executeAgentCommand("Boss ne ye link bheja hai, check karke report do.", val);
+      } else {
+        executeAgentCommand(val);
+      }
+    }
+
+    function handleVisionImage(input) {
+      const file = input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingImageBase64 = reader.result;
+        closeDrawer();
+        document.getElementById("captionBox").innerHTML = `<span class="user-echo">📷 Photo captured Boss! Boliye ismein kya check karna hai.</span>`;
+        speakFast("Photo mil gayi Arvind Boss, bataiye is par kya action lena hai?");
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function toggleLang() {
+      currentLang = currentLang === "en-IN" ? "hi-IN" : "en-IN";
+      document.getElementById("langToggleBtn").textContent = "LANG: " + currentLang.toUpperCase();
+      if (recognition) {
+        recognition.lang = currentLang;
+        try { recognition.stop(); } catch {}
+      }
+    }
+
+    function saveProjects() {
+      localStorage.setItem("kira_projects", document.getElementById("projectsBox").value);
+      renderProjectBars();
+      showToast("HUD Project Bars Updated");
+    }
+
+    function saveKnowledge() {
+      localStorage.setItem("kira_long_memory", document.getElementById("memoryBox").value);
+      localStorage.setItem("kira_agent_tasks", document.getElementById("tasksBox").value);
+      showToast("Memory & Tasks Updated");
+    }
+
+    function saveContacts() {
+      localStorage.setItem("kira_contacts", document.getElementById("contactsBox").value);
+      showToast("Contacts Saved");
+    }
+
+    function saveSystemSettings() {
+      const newPass = document.getElementById("voicePassInput").value.trim();
+      if (newPass) localStorage.setItem("kira_voice_pass", newPass);
+      localStorage.setItem("kira_hook", document.getElementById("hookUrlInput").value.trim());
+      showToast("System Config & Voice Password Saved");
+    }
+
+    function copyLatestCode() {
+      if (!latestCode) return;
+      navigator.clipboard.writeText(latestCode);
+      showToast("Code Copied");
+    }
+
+    function populateVoices() {
+      const sel = document.getElementById("voiceList");
+      const voices = speechSynthesis.getVoices();
+      sel.innerHTML = "";
+      voices.forEach((v, i) => {
+        const o = document.createElement("option");
+        o.value = i;
+        o.textContent = `${v.name} (${v.lang})`;
+        if (v.lang.includes("hi") || v.lang.includes("en-IN")) o.selected = true;
+        sel.appendChild(o);
+      });
+    }
+    if ("speechSynthesis" in window) {
+      populateVoices();
+      speechSynthesis.onvoiceschanged = populateVoices;
+    }
+  </script>
+</body>
+</html>
