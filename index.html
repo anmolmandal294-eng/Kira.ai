@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0A1F44" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>KIRA — Arvind Boss Edition</title>
+  <style>
+    :root {
+      --bg-deep: #0A1F44;
+      --bg-mid: #0D3E7C;
+      --accent: #1579E6;
+      --glow: #5BAFF9;
+      --ice: #B9DEFF;
+      --text: #EAF6FF;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: radial-gradient(circle at top right, var(--bg-mid), var(--bg-deep) 70%);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .glass {
+      background: rgba(13, 62, 124, 0.3);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(185, 222, 255, 0.2);
+    }
+
+    /* LOCK SCREEN */
+    #lockScreen {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: radial-gradient(circle at center, #0D3E7C, #061229 80%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lock-card {
+      width: 100%;
+      max-width: 370px;
+      padding: 24px 20px;
+      border-radius: 22px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+    }
+    .lock-ring {
+      width: 68px;
+      height: 68px;
+      margin: 0 auto;
+      border-radius: 50%;
+      border: 2px solid var(--glow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.7rem;
+      box-shadow: 0 0 22px rgba(91, 175, 249, 0.45);
+    }
+    .lock-status { font-size: 0.8rem; color: var(--ice); min-height: 18px; }
+
+    /* MAIN UI */
+    header {
+      padding: 11px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid rgba(185, 222, 255, 0.15);
+    }
+    .brand { font-weight: 700; font-size: 1.05rem; display: flex; align-items: center; gap: 7px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--glow); box-shadow: 0 0 10px var(--glow); }
+    .controls { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+    .toggle-btn {
+      padding: 5px 9px;
+      border-radius: 18px;
+      border: 1px solid rgba(91, 175, 249, 0.4);
+      background: rgba(10, 31, 68, 0.65);
+      color: var(--ice);
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .toggle-btn.active {
+      background: linear-gradient(135deg, var(--accent), var(--glow));
+      color: #fff;
+      box-shadow: 0 0 12px rgba(91, 175, 249, 0.5);
+    }
+    .url-bar {
+      padding: 8px 14px;
+      border-bottom: 1px solid rgba(185, 222, 255, 0.12);
+    }
+    input, select {
+      width: 100%;
+      background: rgba(10, 31, 68, 0.7);
+      border: 1px solid rgba(185, 222, 255, 0.25);
+      border-radius: 12px;
+      padding: 10px 12px;
+      color: var(--text);
+      font-size: 0.88rem;
+      outline: none;
+    }
+    input:focus { border-color: var(--glow); }
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .msg {
+      max-width: 90%;
+      padding: 12px 14px;
+      border-radius: 16px;
+      font-size: 0.92rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, var(--accent), #0D56B3);
+      border-bottom-right-radius: 4px;
+    }
+    .ai { align-self: flex-start; border-bottom-left-radius: 4px; }
+    .badge {
+      display: inline-block;
+      font-size: 0.68rem;
+      color: var(--glow);
+      margin-bottom: 4px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .action-row { display: flex; gap: 8px; margin-top: 8px; }
+    .copy-btn {
+      padding: 5px 10px;
+      font-size: 0.74rem;
+      border-radius: 8px;
+      border: 1px solid rgba(185, 222, 255, 0.25);
+      background: rgba(21, 121, 230, 0.35);
+      color: #fff;
+      cursor: pointer;
+    }
+    footer {
+      padding: 10px 12px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      border-top: 1px solid rgba(185, 222, 255, 0.15);
+    }
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 1px solid rgba(185, 222, 255, 0.25);
+      background: rgba(21, 121, 230, 0.25);
+      color: var(--text);
+      font-size: 1.05rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .icon-btn.listening { background: #e63946; box-shadow: 0 0 15px #e63946; }
+    .send-btn { background: linear-gradient(135deg, var(--accent), var(--glow)); border: none; font-weight: bold; }
+
+    /* MODALS */
+    .modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 15, 35, 0.88);
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 60;
+      overflow-y: auto;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 400px;
+      padding: 18px;
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      max-height: 88dvh;
+      overflow-y: auto;
+    }
+    .slot-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: rgba(10, 31, 68, 0.6);
+      padding: 8px 10px;
+      border-radius: 10px;
+      font-size: 0.8rem;
+    }
+    .slot-row input[type="file"] { display: none; }
+    .mini-btn {
+      padding: 5px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--glow);
+      background: rgba(21, 121, 230, 0.35);
+      color: #fff;
+      font-size: 0.72rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- SECURITY LOCK SCREEN -->
+  <div id="lockScreen">
+    <div class="lock-card glass">
+      <div class="lock-ring">🔒</div>
+      <h3>KIRA SECURITY LOCK</h3>
+      <p style="font-size:0.8rem; color:var(--ice);">Sirf <b>Arvind Boss</b> hi is system ko activate kar sakte hain.</p>
+      <input id="passInput" type="password" placeholder="Password dalo..." onkeypress="if(event.key==='Enter') checkPassword()" />
+      <button class="toggle-btn active" style="padding:10px; font-size:0.85rem;" onclick="checkPassword()">Unlock with Password</button>
+      <button id="voiceUnlockBtn" class="toggle-btn" style="padding:10px; font-size:0.85rem;" onclick="unlockWithVoice()">🎤 Voice Lock se Activate Karo</button>
+      <div id="lockStatus" class="lock-status"></div>
+    </div>
+  </div>
+
+  <!-- MAIN HEADER -->
+  <header class="glass">
+    <div class="brand"><span class="dot"></span> KIRA</div>
+    <div class="controls">
+      <button class="toggle-btn" onclick="openVoiceStudio()">🎙️ Voice Pack</button>
+      <button id="councilBtn" class="toggle-btn" onclick="toggleCouncil()">Council: OFF</button>
+      <button class="toggle-btn" onclick="openWebhook()">Hook</button>
+      <button class="toggle-btn" onclick="lockApp()">🔒</button>
+    </div>
+  </header>
+
+  <div class="url-bar glass">
+    <input id="targetUrl" type="url" placeholder="Link paste karo review/code ke liye..." />
+  </div>
+
+  <div id="chat">
+    <div class="msg ai glass">
+      <div class="badge">KIRA Super Brain</div>
+      Welcome <b>Arvind Boss</b>! Upar <b>🎙️ Voice Pack</b> mein jakar kisi ki bhi custom audio voice add karo aur apni khud ki Voice-Print security set karo.
+    </div>
+  </div>
+
+  <footer class="glass">
+    <button id="micBtn" class="icon-btn" onclick="startVoice()">🎤</button>
+    <input id="promptInput" type="text" placeholder="Arvind Boss, command do..." onkeypress="if(event.key==='Enter') sendMsg()" />
+    <button class="icon-btn send-btn" onclick="sendMsg()">➤</button>
+  </footer>
+
+  <!-- CUSTOM VOICE PACK & ARVIND VOICE LOCK MODAL -->
+  <div id="voiceModal" class="modal">
+    <div class="modal-card glass">
+      <h3>🎙️ Custom Voice Pack & Owner Lock</h3>
+      <p style="font-size:0.78rem; color:var(--ice);">1. Jis vyakti ki awaaz chahiye uski audio files (.mp3/.wav) har event par lagao — AI usi ki awaaz mein bolega:</p>
+
+      <input id="packNameInput" type="text" placeholder="Voice Pack ka naam (jaise: Swati Voice / Jarvis)" />
+
+      <div class="slot-row">
+        <span>👋 Unlock / Greeting</span>
+        <span id="status_greet" style="color:var(--glow);">Not set</span>
+        <label class="mini-btn">Upload<input type="file" accept="audio/*" onchange="saveAudioClip('greet', this)" /></label>
+      </div>
+      <div class="slot-row">
+        <span>⚡ Thinking / Processing</span>
+        <span id="status_think" style="color:var(--glow);">Not set</span>
+        <label class="mini-btn">Upload<input type="file" accept="audio/*" onchange="saveAudioClip('think', this)" /></label>
+      </div>
+      <div class="slot-row">
+        <span>✅ Reply / Code Ready</span>
+        <span id="status_reply" style="color:var(--glow);">Not set</span>
+        <label class="mini-btn">Upload<input type="file" accept="audio/*" onchange="saveAudioClip('reply', this)" /></label>
+      </div>
+      <div class="slot-row">
+        <span>⚠️ Error / Alert</span>
+        <span id="status_error" style="color:var(--glow);">Not set</span>
+        <label class="mini-btn">Upload<input type="file" accept="audio/*" onchange="saveAudioClip('error', this)" /></label>
+      </div>
+
+      <hr style="border-color:rgba(185,222,255,0.15);" />
+      <p style="font-size:0.78rem; color:var(--ice);">2. <b>Arvind Boss Voice-Print Lock:</b> Apni awaaz record karo taaki aapke alawa koi voice se unlock na kar sake (Bolo: <i>"Arvind Boss activate"</i>):</p>
+      <button id="enrollVoiceBtn" class="toggle-btn active" onclick="enrollOwnerVoice()">🎤 Meri Awaaz Copy / Register Karo</button>
+      <div id="enrollStatus" style="font-size:0.75rem; color:var(--glow);"></div>
+
+      <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:4px;">
+        <button class="toggle-btn" onclick="clearVoicePack()">Reset Pack</button>
+        <button class="toggle-btn active" onclick="saveVoiceSettings()">Save & Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WEBHOOK MODAL -->
+  <div id="webhookModal" class="modal">
+    <div class="modal-card glass">
+      <h3>Phone Control Webhook</h3>
+      <p style="font-size:0.8rem; color:var(--ice);">Automate / MacroDroid webhook URL:</p>
+      <input id="webhookInput" type="url" placeholder="https://llamalab.com/automate/cloud/message..." />
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="toggle-btn" onclick="closeWebhook()">Close</button>
+        <button class="toggle-btn active" onclick="saveWebhook()">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const WORKER_URL = "https://kira.anmolmandal294.workers.dev";
+    const MASTER_PASS = "Arvind Boss";
+    let councilMode = false;
+
+    /* ---------- SECURITY & ARVIND VOICE-PRINT LOCK ---------- */
+    function checkPassword() {
+      const val = document.getElementById("passInput").value.trim();
+      if (val === MASTER_PASS) {
+        unlockSuccess();
+      } else {
+        document.getElementById("lockStatus").textContent = "❌ Galat Password! Access Denied.";
+        playCustomClip("error");
+      }
+    }
+
+    function lockApp() {
+      document.getElementById("passInput").value = "";
+      document.getElementById("lockStatus").textContent = "System Locked.";
+      document.getElementById("lockScreen").style.display = "flex";
+    }
+
+    function unlockSuccess() {
+      document.getElementById("lockScreen").style.display = "none";
+      playCustomClip("greet");
+    }
+
+    // Acoustic Pitch Signature Analyzer (Owner Voice Verification)
+    async function captureVoiceSignature(seconds = 3) {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      let samples = [];
+      const start = Date.now();
+
+      return new Promise((resolve) => {
+        const timer = setInterval(() => {
+          analyser.getByteFrequencyData(data);
+          let weightedSum = 0, totalEnergy = 0;
+          for (let i = 2; i < 120; i++) {
+            weightedSum += i * data[i];
+            totalEnergy += data[i];
+          }
+          if (totalEnergy > 800) samples.push(weightedSum / totalEnergy);
+
+          if (Date.now() - start >= seconds * 1000) {
+            clearInterval(timer);
+            stream.getTracks().forEach(t => t.stop());
+            ctx.close();
+            const avgCentroid = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : 0;
+            resolve(avgCentroid);
+          }
+        }, 80);
+      });
+    }
+
+    async function enrollOwnerVoice() {
+      const st = document.getElementById("enrollStatus");
+      st.textContent = "🎤 3 second tak bolo: 'Arvind Boss activate'...";
+      try {
+        const sig = await captureVoiceSignature(3);
+        if (sig < 5) {
+          st.textContent = "⚠️ Awaaz clear nahi aayi, dobara try karo.";
+          return;
+        }
+        localStorage.setItem("arvind_voice_sig", sig.toFixed(2));
+        st.textContent = `✅ Arvind Boss ki Voice-Print save ho gayi! (ID: ${sig.toFixed(1)})`;
+      } catch (e) {
+        st.textContent = "Mic permission required: " + e.message;
+      }
+    }
+
+    async function unlockWithVoice() {
+      const savedSig = parseFloat(localStorage.getItem("arvind_voice_sig") || "0");
+      const st = document.getElementById("lockStatus");
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) return (st.textContent = "Voice recognition browser mein supported nahi hai.");
+
+      st.textContent = "🎤 Bolo: 'Arvind Boss'...";
+      const rec = new SpeechRec();
+      rec.lang = "en-IN";
+
+      const sigPromise = savedSig > 0 ? captureVoiceSignature(2.8).catch(() => 0) : Promise.resolve(0);
+
+      rec.onresult = async (e) => {
+        const spoken = e.results[0][0].transcript.toLowerCase();
+        const currentSig = await sigPromise;
+        const phraseMatch = spoken.includes("arvind") && spoken.includes("boss");
+        const voiceMatch = savedSig === 0 || Math.abs(currentSig - savedSig) <= 9.5;
+
+        if (phraseMatch && voiceMatch) {
+          st.textContent = "✅ Voice Verified: Arvind Boss!";
+          setTimeout(unlockSuccess, 400);
+        } else if (!phraseMatch) {
+          st.textContent = `❌ Suna gaya: "${spoken}" — 'Arvind Boss' boliye.`;
+        } else {
+          st.textContent = "❌ Awaaz Arvind Boss se match nahi hui! Access Blocked.";
+        }
+      };
+      rec.onerror = () => (st.textContent = "Mic error, password use karo.");
+      rec.start();
+    }
+
+    /* ---------- CUSTOM VOICE PACK SYSTEM (INDEXEDDB) ---------- */
+    const DB_NAME = "KiraCustomVoiceDB";
+    let voiceDB;
+
+    const reqDB = indexedDB.open(DB_NAME, 1);
+    reqDB.onupgradeneeded = (e) => e.target.result.createObjectStore("clips");
+    reqDB.onsuccess = (e) => { voiceDB = e.target.result; updateVoiceStatusUI(); };
+
+    function saveAudioClip(slot, inputEl) {
+      const file = inputEl.files[0];
+      if (!file || !voiceDB) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const tx = voiceDB.transaction("clips", "readwrite");
+        tx.objectStore("clips").put(reader.result, slot);
+        tx.oncomplete = () => updateVoiceStatusUI();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function updateVoiceStatusUI() {
+      if (!voiceDB) return;
+      ["greet", "think", "reply", "error"].forEach(slot => {
+        const tx = voiceDB.transaction("clips", "readonly");
+        const r = tx.objectStore("clips").get(slot);
+        r.onsuccess = () => {
+          const el = document.getElementById("status_" + slot);
+          if (el) el.textContent = r.result ? "✅ Custom Ready" : "Not set";
+        };
+      });
+      const savedSig = localStorage.getItem("arvind_voice_sig");
+      if (savedSig) document.getElementById("enrollStatus").textContent = `✅ Owner Voice Active (ID: ${savedSig})`;
+      document.getElementById("packNameInput").value = localStorage.getItem("kira_pack_name") || "";
+    }
+
+    function playCustomClip(slot) {
+      if (!voiceDB) return;
+      const tx = voiceDB.transaction("clips", "readonly");
+      const r = tx.objectStore("clips").get(slot);
+      r.onsuccess = () => {
+        if (r.result) {
+          const audio = new Audio(r.result);
+          audio.play().catch(() => {});
+        }
+      };
+    }
+
+    function clearVoicePack() {
+      if (!voiceDB) return;
+      const tx = voiceDB.transaction("clips", "readwrite");
+      tx.objectStore("clips").clear();
+      tx.oncomplete = () => updateVoiceStatusUI();
+    }
+
+    function openVoiceStudio() { updateVoiceStatusUI(); document.getElementById("voiceModal").style.display = "flex"; }
+    function saveVoiceSettings() {
+      localStorage.setItem("kira_pack_name", document.getElementById("packNameInput").value.trim() || "Custom Voice");
+      document.getElementById("voiceModal").style.display = "none";
+    }
+
+    /* ---------- CORE CHAT & SUPER BRAIN ROUTER ---------- */
+    function toggleCouncil() {
+      councilMode = !councilMode;
+      const btn = document.getElementById("councilBtn");
+      btn.textContent = councilMode ? "Council: ON" : "Council: OFF";
+      btn.classList.toggle("active", councilMode);
+    }
+
+    function openWebhook() {
+      document.getElementById("webhookInput").value = localStorage.getItem("kira_hook") || "";
+      document.getElementById("webhookModal").style.display = "flex";
+    }
+    function closeWebhook() { document.getElementById("webhookModal").style.display = "none"; }
+    function saveWebhook() {
+      localStorage.setItem("kira_hook", document.getElementById("webhookInput").value.trim());
+      closeWebhook();
+    }
+
+    function extractCodeOnly(text) {
+      const blocks = [...text.matchAll(/```[a-zA-Z]*\n([\s\S]*?)```/g)].map(m => m[1]);
+      return blocks.length ? blocks.join("\n\n") : text;
+    }
+
+    function addMessage(text, sender, engine = "") {
+      const chat = document.getElementById("chat");
+      const div = document.createElement("div");
+      div.className = `msg ${sender} ${sender === "ai" ? "glass" : ""}`;
+      if (engine) {
+        const badge = document.createElement("div");
+        badge.className = "badge";
+        badge.textContent = engine;
+        div.appendChild(badge);
+      }
+      const content = document.createElement("div");
+      content.textContent = text;
+      div.appendChild(content);
+
+      if (sender === "ai") {
+        const row = document.createElement("div");
+        row.className = "action-row";
+        const copyAll = document.createElement("button");
+        copyAll.className = "copy-btn";
+        copyAll.textContent = "Copy All";
+        copyAll.onclick = () => { navigator.clipboard.writeText(text); copyAll.textContent = "Copied!"; setTimeout(() => copyAll.textContent = "Copy All", 1500); };
+        row.appendChild(copyAll);
+
+        if (text.includes("```")) {
+          const copyCode = document.createElement("button");
+          copyCode.className = "copy-btn";
+          copyCode.textContent = "Copy Code Only";
+          copyCode.onclick = () => { navigator.clipboard.writeText(extractCodeOnly(text)); copyCode.textContent = "Code Copied!"; setTimeout(() => copyCode.textContent = "Copy Code Only", 1500); };
+          row.appendChild(copyCode);
+        }
+        div.appendChild(row);
+      }
+
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+      return div;
+    }
+
+    async function triggerPhoneHook(replyText) {
+      const match = replyText.match(/\{"phone_action"[\s\S]*?\}/);
+      const hookUrl = localStorage.getItem("kira_hook");
+      if (match && hookUrl) {
+        try {
+          await fetch(hookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: match[0] });
+        } catch (e) {}
+      }
+    }
+
+    async function sendMsg() {
+      const input = document.getElementById("promptInput");
+      const prompt = input.value.trim();
+      const targetUrl = document.getElementById("targetUrl").value.trim();
+      if (!prompt) return;
+
+      addMessage(prompt, "user");
+      input.value = "";
+      playCustomClip("think");
+
+      const packLabel = localStorage.getItem("kira_pack_name") || "KIRA";
+      const loader = addMessage("Processing...", "ai", councilMode ? "Council Mode" : packLabel);
+
+      try {
+        const res = await fetch(WORKER_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, targetUrl, mode: councilMode ? "council" : "auto" })
+        });
+        const data = await res.json();
+        loader.remove();
+
+        if (data.error) {
+          addMessage("Error: " + data.error, "ai", "System");
+          playCustomClip("error");
+        } else {
+          addMessage(data.reply, "ai", `${data.engine} • ${packLabel}`);
+          playCustomClip("reply");
+          triggerPhoneHook(data.reply);
+        }
+      } catch (err) {
+        loader.remove();
+        addMessage("Network error: " + err.message, "ai", "Offline");
+        playCustomClip("error");
+      }
+    }
+
+    function startVoice() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) return alert("Is browser mein Voice Recognition supported nahi hai.");
+      const rec = new SpeechRec();
+      rec.lang = "hi-IN";
+      const btn = document.getElementById("micBtn");
+      btn.classList.add("listening");
+      rec.onresult = (e) => {
+        document.getElementById("promptInput").value = e.results[0][0].transcript;
+        sendMsg();
+      };
+      rec.onend = () => btn.classList.remove("listening");
+      rec.start();
+    }
+  </script>
+</body>
+</html>
