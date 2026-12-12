@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#030917" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>KIRA — Super-Intelligent Tactical HUD</title>
+  <style>
+    :root {
+      --bg-void: #030917;
+      --navy: #0A1F44;
+      --blue-mid: #0D3E7C;
+      --cyan: #00F0FF;
+      --glow: #5BAFF9;
+      --ice: #B9DEFF;
+      --gold: #FFB703;
+      --crimson: #FF2A5F;
+      --text: #EAF6FF;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; user-select: none; }
+    body {
+      background: radial-gradient(circle at 50% 40%, #0C2A5E 0%, var(--bg-void) 78%);
+      color: var(--text);
+      height: 100dvh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      position: relative;
+    }
+    body::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image:
+        radial-gradient(rgba(0, 240, 255, 0.13) 1px, transparent 1px),
+        linear-gradient(to bottom, transparent 49%, rgba(0, 240, 255, 0.03) 50%, transparent 51%);
+      background-size: 24px 24px, 100% 5px;
+      pointer-events: none;
+    }
+
+    /* TOP HUD BAR */
+    .hud-top {
+      width: 100%;
+      padding: 11px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 20;
+      border-bottom: 1px solid rgba(0, 240, 255, 0.16);
+      background: rgba(3, 9, 23, 0.68);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .sys-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.66rem;
+      font-weight: 700;
+      letter-spacing: 1.2px;
+      color: var(--cyan);
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 10px var(--cyan);
+      animation: blink 1.6s infinite;
+    }
+    .hud-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+    .hud-btn {
+      padding: 5px 8px;
+      border-radius: 13px;
+      border: 1px solid rgba(91, 175, 249, 0.35);
+      background: rgba(13, 62, 124, 0.35);
+      color: var(--ice);
+      font-size: 0.62rem;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      cursor: pointer;
+      transition: 0.2s;
+    }
+    .hud-btn.active {
+      border-color: var(--cyan);
+      background: rgba(0, 240, 255, 0.22);
+      color: #fff;
+      box-shadow: 0 0 12px rgba(0, 240, 255, 0.45);
+    }
+
+    /* CENTER J.A.R.V.I.S. TACTICAL REACTOR */
+    .reactor-wrapper {
+      position: relative;
+      width: 280px;
+      height: 280px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 10;
+      cursor: pointer;
+    }
+    .bracket { position: absolute; width: 22px; height: 22px; border-color: rgba(0, 240, 255, 0.5); border-style: solid; transition: 0.3s; }
+    .b-tl { top: 4px; left: 4px; border-width: 2px 0 0 2px; }
+    .b-tr { top: 4px; right: 4px; border-width: 2px 2px 0 0; }
+    .b-bl { bottom: 4px; left: 4px; border-width: 0 0 2px 2px; }
+    .b-br { bottom: 4px; right: 4px; border-width: 0 2px 2px 0; }
+
+    .ring { position: absolute; border-radius: 50%; transition: border-color 0.3s, box-shadow 0.3s; }
+    .ring-1 { width: 266px; height: 266px; border: 1.5px dashed rgba(91, 175, 249, 0.55); animation: spinCW 26s linear infinite; }
+    .ring-2 { width: 226px; height: 226px; border: 4px solid transparent; border-top-color: var(--cyan); border-bottom-color: var(--cyan); box-shadow: 0 0 22px rgba(0, 240, 255, 0.28); animation: spinCCW 8s linear infinite; }
+    .ring-3 { width: 186px; height: 186px; border: 6px dotted rgba(185, 222, 255, 0.45); animation: spinCW 14s linear infinite; }
+    .ring-4 { width: 148px; height: 148px; border: 2.5px solid transparent; border-left-color: var(--glow); border-right-color: var(--cyan); animation: spinCCW 4s linear infinite; }
+
+    .core {
+      width: 110px;
+      height: 110px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(0, 240, 255, 0.52) 0%, rgba(13, 62, 124, 0.75) 62%, rgba(3, 9, 23, 0.96) 100%);
+      border: 2px solid rgba(0, 240, 255, 0.8);
+      box-shadow: 0 0 40px rgba(0, 240, 255, 0.52), inset 0 0 24px rgba(0, 240, 255, 0.45);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      animation: coreBreathe 3s ease-in-out infinite;
+    }
+    .core-name { font-size: 1.1rem; font-weight: 800; letter-spacing: 3.5px; color: #fff; text-shadow: 0 0 12px var(--cyan); }
+    .core-mode { font-size: 0.54rem; font-weight: 700; letter-spacing: 1.5px; color: var(--cyan); margin-top: 3px; }
+
+    body.state-listening .bracket { border-color: var(--gold); }
+    body.state-listening .ring-2 { border-top-color: var(--gold); border-bottom-color: var(--gold); animation-duration: 2s; }
+    body.state-listening .core {
+      transform: scale(1.1);
+      background: radial-gradient(circle, rgba(255, 183, 3, 0.62) 0%, rgba(180, 75, 10, 0.68) 65%, #080402 100%);
+      border-color: var(--gold);
+      box-shadow: 0 0 50px rgba(255, 183, 3, 0.78);
+    }
+    body.state-listening .core-mode { color: var(--gold); }
+
+    body.state-speaking .core {
+      animation: voiceSurge 0.3s ease-in-out infinite alternate;
+      box-shadow: 0 0 60px rgba(0, 240, 255, 0.95), inset 0 0 32px #fff;
+    }
+
+    @keyframes spinCW { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes spinCCW { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+    @keyframes coreBreathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+    @keyframes voiceSurge { from { transform: scale(0.98); } to { transform: scale(1.15); } }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    .waveform { display: flex; align-items: center; justify-content: center; gap: 4px; height: 22px; }
+    .wave-bar { width: 3.5px; height: 5px; border-radius: 4px; background: var(--cyan); box-shadow: 0 0 8px var(--cyan); transition: height 0.08s ease; }
+    body.state-listening .wave-bar { background: var(--gold); box-shadow: 0 0 8px var(--gold); }
+
+    .telemetry { width: 93%; max-width: 450px; z-index: 20; display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; text-align: center; }
+    .wake-banner { font-size: 0.67rem; font-weight: 700; letter-spacing: 1.5px; color: var(--cyan); text-transform: uppercase; }
+    body.state-listening .wake-banner { color: var(--gold); }
+
+    .subtitle-panel {
+      min-height: 70px;
+      max-height: 132px;
+      overflow-y: auto;
+      padding: 11px 14px;
+      border-radius: 16px;
+      background: rgba(10, 31, 68, 0.42);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(91, 175, 249, 0.28);
+      font-size: 0.88rem;
+      line-height: 1.46;
+      color: var(--text);
+      user-select: text;
+    }
+    .heard-chip { display: block; font-size: 0.74rem; color: var(--gold); margin-bottom: 4px; }
+    .link-bar { display: flex; gap: 6px; align-items: center; }
+    input, select, textarea {
+      width: 100%;
+      background: rgba(4, 13, 30, 0.85);
+      border: 1px solid rgba(91, 175, 249, 0.3);
+      border-radius: 12px;
+      padding: 9px 12px;
+      color: var(--text);
+      font-size: 0.82rem;
+      outline: none;
+    }
+    input:focus, textarea:focus { border-color: var(--cyan); }
+
+    /* LOCK SCREEN WITH VOICE UNLOCK */
+    #lockScreen {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: radial-gradient(circle at center, #0C2859 0%, #030917 85%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lock-box {
+      width: 100%;
+      max-width: 350px;
+      padding: 24px 20px;
+      border-radius: 22px;
+      background: rgba(10, 31, 68, 0.48);
+      backdrop-filter: blur(22px);
+      border: 1px solid rgba(0, 240, 255, 0.35);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* MODALS */
+    .modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(3, 9, 23, 0.88);
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 400px;
+      max-height: 85dvh;
+      overflow-y: auto;
+      padding: 18px;
+      border-radius: 20px;
+      background: rgba(10, 31, 68, 0.92);
+      border: 1px solid rgba(0, 240, 255, 0.35);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      user-select: text;
+    }
+    pre { background: #020611; padding: 10px; border-radius: 10px; font-size: 0.78rem; overflow-x: auto; white-space: pre-wrap; color: var(--ice); }
+  </style>
+</head>
+<body>
+
+  <!-- CLASSIFIED LOCK SCREEN WITH VOICE LOCK -->
+  <div id="lockScreen">
+    <div class="lock-box">
+      <div style="font-size:2rem;">🛡️</div>
+      <h3 style="letter-spacing:2px; color:var(--cyan);">ACCESS RESTRICTED</h3>
+      <p style="font-size:0.76rem; color:var(--ice);">Commander verification required to initialize KIRA.</p>
+      <input id="passField" type="password" placeholder="Enter Security Passcode..." onkeypress="if(event.key==='Enter') checkPass()" />
+      <button class="hud-btn active" style="padding:11px; font-size:0.82rem;" onclick="checkPass()">VERIFY & UNLOCK</button>
+      <button class="hud-btn" style="padding:10px; font-size:0.8rem; border-color:var(--gold); color:var(--gold);" onclick="voiceUnlock()">🎤 Voice Lock Unlock</button>
+      <div id="lockFeedback" style="font-size:0.78rem; color:var(--gold); min-height:18px;"></div>
+    </div>
+  </div>
+
+  <!-- TOP HUD -->
+  <div class="hud-top">
+    <div class="sys-status"><span class="pulse-dot"></span><span id="engineStatus">KIRA IQ</span></div>
+    <div class="hud-actions">
+      <button id="wakeModeBtn" class="hud-btn" onclick="toggleWakeMode()">WAKE: OFF</button>
+      <button id="langBtn" class="hud-btn active" onclick="toggleLang()">EN-IN</button>
+      <button class="hud-btn" onclick="openModal('memModal')">MEM</button>
+      <button class="hud-btn" onclick="openModal('voiceModal')">VOICE</button>
+      <button class="hud-btn" onclick="openModal('codeModal')">CODE</button>
+      <button class="hud-btn" onclick="lockSystem()">🔒</button>
+    </div>
+  </div>
+
+  <!-- CENTER REACTOR -->
+  <div class="reactor-wrapper" onclick="instantInterrupt()" title="Tap to interrupt & speak">
+    <div class="bracket b-tl"></div>
+    <div class="bracket b-tr"></div>
+    <div class="bracket b-bl"></div>
+    <div class="bracket b-br"></div>
+    <div class="ring ring-1"></div>
+    <div class="ring ring-2"></div>
+    <div class="ring ring-3"></div>
+    <div class="ring ring-4"></div>
+    <div class="core">
+      <div class="core-name">KIRA</div>
+      <div id="coreSub" class="core-mode">ONLINE</div>
+    </div>
+  </div>
+
+  <!-- TELEMETRY + VISION + LINK -->
+  <div class="telemetry">
+    <div class="waveform" id="waveform"></div>
+    <div id="wakeBanner" class="wake-banner">DIRECT VOICE ACTIVE — BOLIYE BOSS</div>
+    <div id="subtitleBox" class="subtitle-panel">
+      Good to see you, Arvind Boss. Main online hoon — bataiye aaj kaisa din raha aapka?
+    </div>
+    <div class="link-bar">
+      <label class="hud-btn active" style="padding:9px 11px; font-size:0.85rem;" title="Photo / Vision dikhayein">
+        📷<input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleVisionImage(this)" />
+      </label>
+      <input id="targetUrl" type="text" placeholder="Link ya sawaal likhein Boss..." onkeypress="if(event.key==='Enter') sendTypedText()" />
+      <button class="hud-btn active" style="padding:0 13px;" onclick="sendTypedText()">➤</button>
+    </div>
+  </div>
+
+  <!-- MEMORY MODAL -->
+  <div id="memModal" class="modal">
+    <div class="modal-card">
+      <h3 style="color:var(--cyan);">🧠 KIRA Long-Term Memory</h3>
+      <p style="font-size:0.74rem; color:var(--ice);">Arvind Boss ki zaroori baatein yahan auto-save hoti hain:</p>
+      <textarea id="memoryBox" rows="7" placeholder="Abhi koi memory save nahi hai..."></textarea>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="hud-btn" onclick="clearChatHistory()">Reset Chat</button>
+        <button class="hud-btn active" onclick="saveMemoryManual()">Save Memory</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- VOICE & VOICE-PRINT SECURITY MODAL -->
+  <div id="voiceModal" class="modal">
+    <div class="modal-card">
+      <h3 style="color:var(--cyan);">🎙️ Voice & Boss Security Studio</h3>
+      <label style="font-size:0.76rem;">Select Assistant Voice:</label>
+      <select id="voiceList"></select>
+      <div style="display:flex; align-items:center; gap:8px; font-size:0.76rem;">
+        <span>Pitch:</span>
+        <input id="pitchSlider" type="range" min="0.7" max="1.25" step="0.03" value="0.93" />
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; font-size:0.76rem;">
+        <span>Speed:</span>
+        <input id="rateSlider" type="range" min="0.85" max="1.35" step="0.05" value="1.05" />
+      </div>
+
+      <label style="font-size:0.76rem;">Boss Voice-Print Biometric Lock:</label>
+      <button class="hud-btn active" onclick="registerBossVoice()">🎤 Register Arvind Boss Voice-Print</button>
+      <div id="voicePrintStatus" style="font-size:0.74rem; color:var(--gold);"></div>
+
+      <label style="font-size:0.76rem;">Webhook URL (Automate / MacroDroid):</label>
+      <input id="hookUrlInput" type="url" placeholder="https://llamalab.com/automate/..." />
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="hud-btn" onclick="closeModals()">Close</button>
+        <button class="hud-btn active" onclick="saveStudio()">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CODE DRAWER -->
+  <div id="codeModal" class="modal">
+    <div class="modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3 style="color:var(--cyan);">Generated Code</h3>
+        <button class="hud-btn active" onclick="copyLatestCode()">Copy</button>
+      </div>
+      <pre id="codeDisplay">Koi code nahi hai abhi.</pre>
+      <button class="hud-btn" onclick="closeModals()">Close</button>
+    </div>
+  </div>
+
+  <script>
+    const WORKER_URL = "https://kira.anmolmandal294.workers.dev";
+    const MASTER_PASSWORD = "Arvind Boss";
+
+    let isArmed = false;
+    let isSpeaking = false;
+    let ignoreEchoUntil = 0;
+    let requireWakeWord = false;
+    let currentLang = "en-IN";
+    let recognition = null;
+    let latestCode = "";
+    let pendingImageBase64 = "";
+    let waveTimer = null;
+    let commitTimer = null;
+    let finalTranscriptStore = "";
+    let chatHistory = JSON.parse(localStorage.getItem("kira_chat_hist") || "[]");
+
+    /* WAVEFORM */
+    const waveContainer = document.getElementById("waveform");
+    for (let i = 0; i < 20; i++) {
+      const b = document.createElement("div");
+      b.className = "wave-bar";
+      waveContainer.appendChild(b);
+    }
+    const waveBars = document.querySelectorAll(".wave-bar");
+    function setWave(on) {
+      clearInterval(waveTimer);
+      if (!on) return waveBars.forEach(b => (b.style.height = "5px"));
+      waveTimer = setInterval(() => waveBars.forEach(b => (b.style.height = Math.floor(6 + Math.random() * 20) + "px")), 85);
+    }
+
+    /* SECURITY & VOICE LOCK */
+    function checkPass() {
+      if (document.getElementById("passField").value.trim() === MASTER_PASSWORD) {
+        unlockAllSystems();
+      } else {
+        document.getElementById("lockFeedback").textContent = "❌ Incorrect Passcode. Access Denied.";
+      }
+    }
+
+    async function measureVoicePitch(seconds = 2.8) {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      let vals = [];
+      const t0 = Date.now();
+
+      return new Promise(resolve => {
+        const iv = setInterval(() => {
+          analyser.getByteFrequencyData(buf);
+          let sum = 0, weight = 0;
+          for (let i = 2; i < 120; i++) {
+            weight += i * buf[i];
+            sum += buf[i];
+          }
+          if (sum > 750) vals.push(weight / sum);
+          if (Date.now() - t0 >= seconds * 1000) {
+            clearInterval(iv);
+            stream.getTracks().forEach(t => t.stop());
+            ctx.close();
+            resolve(vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0);
+          }
+        }, 80);
+      });
+    }
+
+    async function registerBossVoice() {
+      const st = document.getElementById("voicePrintStatus");
+      st.textContent = "🎤 3 second tak apna passcode boliye...";
+      try {
+        const sig = await measureVoicePitch(3);
+        if (sig < 5) return (st.textContent = "⚠️ Awaaz clear nahi aayi, dobara try karein.");
+        localStorage.setItem("arvind_voice_print", sig.toFixed(2));
+        st.textContent = `✅ Arvind Boss Voice-Print saved! (ID: ${sig.toFixed(1)})`;
+      } catch (e) {
+        st.textContent = "Mic error: " + e.message;
+      }
+    }
+
+    function voiceUnlock() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const fb = document.getElementById("lockFeedback");
+      if (!SR) return (fb.textContent = "Voice lock is browser mein supported nahi hai.");
+
+      const savedSig = parseFloat(localStorage.getItem("arvind_voice_print") || "0");
+      const pitchTask = savedSig > 0 ? measureVoicePitch(2.8).catch(() => 0) : Promise.resolve(0);
+
+      fb.textContent = "🎤 Speak your Voice Passcode...";
+      const rec = new SR();
+      rec.lang = "en-IN";
+      rec.onresult = async e => {
+        const spoken = e.results[0][0].transcript.toLowerCase();
+        const curSig = await pitchTask;
+        const phraseOk = spoken.includes("arvind") && spoken.includes("boss");
+        const pitchOk = savedSig === 0 || Math.abs(curSig - savedSig) <= 9.5;
+
+        if (phraseOk && pitchOk) {
+          fb.textContent = "✅ Voice Verified: Welcome Arvind Boss!";
+          setTimeout(unlockAllSystems, 250);
+        } else {
+          fb.textContent = "❌ Voice Verification Failed. Access Blocked.";
+        }
+      };
+      rec.onerror = () => (fb.textContent = "⚠️ Mic error, dobara try karein.");
+      rec.start();
+    }
+
+    function unlockAllSystems() {
+      document.getElementById("lockScreen").style.display = "none";
+      document.getElementById("hookUrlInput").value = localStorage.getItem("kira_hook") || "";
+      startCleanMicEngine();
+      speakFast("Welcome back Arvind Boss. Main KIRA hoon, aapke order ke liye taiyaar. Bataiye aaj kaisa din raha aapka?");
+    }
+
+    function lockSystem() {
+      isArmed = false;
+      isSpeaking = false;
+      clearTimeout(commitTimer);
+      if (recognition) { try { recognition.stop(); } catch {} }
+      speechSynthesis.cancel();
+      setWave(false);
+      document.getElementById("passField").value = "";
+      document.getElementById("lockFeedback").textContent = "System Locked.";
+      document.getElementById("lockScreen").style.display = "flex";
+    }
+
+    function toggleWakeMode() {
+      requireWakeWord = !requireWakeWord;
+      const btn = document.getElementById("wakeModeBtn");
+      btn.textContent = requireWakeWord ? "WAKE: ON" : "WAKE: OFF";
+      btn.classList.toggle("active", requireWakeWord);
+      setHud("idle", "ONLINE", requireWakeWord ? 'STANDBY — BOLIYE "HEY KIRA"' : "DIRECT VOICE ACTIVE — BOLIYE BOSS");
+    }
+
+    function toggleLang() {
+      currentLang = currentLang === "en-IN" ? "hi-IN" : "en-IN";
+      document.getElementById("langBtn").textContent = currentLang.toUpperCase();
+      if (recognition) {
+        recognition.lang = currentLang;
+        try { recognition.stop(); } catch {}
+      }
+    }
+
+    function instantInterrupt() {
+      speechSynthesis.cancel();
+      isSpeaking = false;
+      ignoreEchoUntil = 0;
+      finalTranscriptStore = "";
+      clearTimeout(commitTimer);
+      setHud("listening", "LISTENING", "JI ARVIND BOSS, BOLIYE...");
+      setWave(true);
+      if (!isArmed) startCleanMicEngine();
+    }
+
+    function handleVisionImage(input) {
+      const file = input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingImageBase64 = reader.result;
+        document.getElementById("subtitleBox").innerHTML = `<span class="heard-chip">📷 Photo received Boss! Bataiye ismein kya check karna hai.</span>`;
+        speakFast("Photo mil gayi Arvind Boss, bataiye ismein kya dekhna hai?");
+      };
+      reader.readAsDataURL(file);
+    }
+
+    /* CLEAN ECHO-PROOF MIC ENGINE */
+    async function startCleanMicEngine() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR || isArmed) return;
+
+      try {
+        await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+        });
+      } catch {}
+
+      isArmed = true;
+      recognition = new SR();
+      recognition.lang = currentLang;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
+
+      recognition.onresult = (event) => {
+        if (isSpeaking || Date.now() < ignoreEchoUntil) {
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const checkStop = event.results[i][0].transcript.trim().toLowerCase();
+            if (/^(stop|ruko|chup|hey kira stop)$/i.test(checkStop)) instantInterrupt();
+          }
+          return;
+        }
+
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          let bestText = res[0].transcript;
+          let bestConf = res[0].confidence || 0;
+          for (let a = 1; a < res.length; a++) {
+            if ((res[a].confidence || 0) > bestConf) {
+              bestConf = res[a].confidence;
+              bestText = res[a].transcript;
+            }
+          }
+          if (res.isFinal) finalTranscriptStore += " " + bestText;
+          else interim += bestText;
+        }
+
+        const fullRaw = (finalTranscriptStore + " " + interim).replace(/\s+/g, " ").trim();
+        if (!fullRaw) return;
+
+        if (requireWakeWord && !/(hey\s*kira|hi\s*kira|kira|कीरा)/i.test(fullRaw)) {
+          if (finalTranscriptStore) finalTranscriptStore = "";
+          return;
+        }
+
+        const cleanPreview = fullRaw.replace(/^(hey\s*kira|hi\s*kira|kira|कीरा)[,\s]*/gi, "").trim();
+        if (!cleanPreview) return;
+
+        setHud("listening", "LISTENING", "SUN RAHA HOON BOSS...");
+        setWave(true);
+        document.getElementById("subtitleBox").innerHTML = `<span class="heard-chip">🎤 ${escapeHtml(cleanPreview)}</span>`;
+
+        clearTimeout(commitTimer);
+        const waitMs = finalTranscriptStore.trim().length > 0 && !interim ? 300 : 700;
+        commitTimer = setTimeout(() => {
+          const finalMsg = (finalTranscriptStore + " " + interim)
+            .replace(/^(hey\s*kira|hi\s*kira|kira|कीरा)[,\s]*/gi, "")
+            .replace(/\s+/g, " ")
+            .trim();
+
+          finalTranscriptStore = "";
+          if (finalMsg.length >= 2) {
+            setWave(false);
+            askBrainSmart(finalMsg);
+          } else {
+            setWave(false);
+            setHud("idle", "ONLINE", requireWakeWord ? 'STANDBY — BOLIYE "HEY KIRA"' : "DIRECT VOICE ACTIVE — BOLIYE BOSS");
+          }
+        }, waitMs);
+      };
+
+      recognition.onend = () => {
+        if (isArmed) setTimeout(() => { try { recognition.start(); } catch {} }, 300);
+      };
+
+      try { recognition.start(); } catch {}
+    }
+
+    function sendTypedText() {
+      const box = document.getElementById("targetUrl");
+      const val = box.value.trim();
+      if (!val) return;
+      box.value = "";
+      if (val.startsWith("http://") || val.startsWith("https://")) {
+        askBrainSmart("Boss ne ye link bheja hai, check karke batao ismein kya hai.", val);
+      } else {
+        askBrainSmart(val);
+      }
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+    }
+
+    function setHud(state, coreTxt, bannerTxt) {
+      document.body.classList.remove("state-listening", "state-speaking");
+      if (state === "listening") document.body.classList.add("state-listening");
+      if (state === "speaking") document.body.classList.add("state-speaking");
+      document.getElementById("coreSub").textContent = coreTxt;
+      document.getElementById("wakeBanner").textContent = bannerTxt;
+    }
+
+    /* SUPER-INTELLIGENT BRAIN CALL */
+    async function askBrainSmart(userMsg, directUrl = "") {
+      const savedMemory = localStorage.getItem("kira_long_memory") || "";
+      const imgPayload = pendingImageBase64;
+      pendingImageBase64 = "";
+
+      setHud("speaking", "THINKING", "SOCH RAHA HOON BOSS...");
+      setWave(true);
+
+      try {
+        const res = await fetch(WORKER_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: userMsg,
+            history: chatHistory,
+            memory: savedMemory,
+            targetUrl: directUrl,
+            imageBase64: imgPayload,
+            localTime: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+          })
+        });
+        const data = await res.json();
+        if (data.error) {
+          setWave(false);
+          document.getElementById("subtitleBox").textContent = "Error: " + data.error;
+          return;
+        }
+
+        document.getElementById("engineStatus").textContent = data.engine;
+        let reply = data.reply;
+
+        const memMatches = [...reply.matchAll(/\[MEM:\s*(.*?)\]/gi)];
+        if (memMatches.length) {
+          const newNotes = memMatches.map(m => "• " + m[1].trim()).join("\n");
+          const updatedMem = (savedMemory ? savedMemory + "\n" : "") + newNotes;
+          localStorage.setItem("kira_long_memory", updatedMem.slice(-3500));
+          reply = reply.replace(/\[MEM:\s*.*?\]/gi, "").trim();
+        }
+
+        const openMatch = reply.match(/\{"open_url"\s*:\s*"(.*?)"\}/);
+        if (openMatch && openMatch[1]) {
+          window.open(openMatch[1], "_blank");
+          reply = reply.replace(openMatch[0], "").trim();
+        }
+
+        const hookMatch = reply.match(/\{"phone_action"[\s\S]*?\}/);
+        const hookUrl = localStorage.getItem("kira_hook");
+        if (hookMatch) {
+          if (hookUrl) {
+            fetch(hookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: hookMatch[0] }).catch(() => {});
+          }
+          reply = reply.replace(hookMatch[0], "").trim();
+        }
+
+        chatHistory.push({ role: "user", content: userMsg });
+        chatHistory.push({ role: "assistant", content: reply });
+        if (chatHistory.length > 24) chatHistory = chatHistory.slice(-24);
+        localStorage.setItem("kira_chat_hist", JSON.stringify(chatHistory));
+
+        const codeBlocks = [...reply.matchAll(/```[a-zA-Z]*\n([\s\S]*?)```/g)].map(m => m[1]);
+        if (codeBlocks.length) {
+          latestCode = codeBlocks.join("\n\n");
+          document.getElementById("codeDisplay").textContent = latestCode;
+        }
+
+        const spoken = reply
+          .replace(/```[\s\S]*?```/g, " Boss, maine poora code CODE panel mein daal diya hai. ")
+          .replace(/[#*`]/g, "")
+          .trim();
+
+        document.getElementById("subtitleBox").innerHTML = `<span class="heard-chip">Arvind Boss: ${escapeHtml(userMsg)}</span>${escapeHtml(spoken)}`;
+        speakFast(spoken);
+      } catch (e) {
+        setWave(false);
+        document.getElementById("subtitleBox").textContent = "Network issue: " + e.message;
+      }
+    }
+
+    function speakFast(text) {
+      if (!("speechSynthesis" in window)) return;
+      speechSynthesis.cancel();
+      isSpeaking = true;
+      setHud("speaking", "SPEAKING", "BOL RAHA HOON (TAP CORE TO INTERRUPT)");
+      setWave(true);
+
+      const u = new SpeechSynthesisUtterance(text.slice(0, 480));
+      const voices = speechSynthesis.getVoices();
+      const idx = document.getElementById("voiceList").value;
+      if (voices[idx]) u.voice = voices[idx];
+      u.lang = "hi-IN";
+      u.pitch = parseFloat(document.getElementById("pitchSlider").value || "0.93");
+      u.rate = parseFloat(document.getElementById("rateSlider").value || "1.05");
+
+      u.onend = () => {
+        isSpeaking = false;
+        ignoreEchoUntil = Date.now() + 450;
+        finalTranscriptStore = "";
+        setWave(false);
+        setHud("idle", "ONLINE", requireWakeWord ? 'STANDBY — BOLIYE "HEY KIRA"' : "DIRECT VOICE ACTIVE — BOLIYE BOSS");
+      };
+      u.onerror = () => {
+        isSpeaking = false;
+        setWave(false);
+        setHud("idle", "ONLINE", requireWakeWord ? 'STANDBY — BOLIYE "HEY KIRA"' : "DIRECT VOICE ACTIVE — BOLIYE BOSS");
+      };
+
+      speechSynthesis.speak(u);
+    }
+
+    function populateVoices() {
+      const sel = document.getElementById("voiceList");
+      const voices = speechSynthesis.getVoices();
+      sel.innerHTML = "";
+      voices.forEach((v, i) => {
+        const o = document.createElement("option");
+        o.value = i;
+        o.textContent = `${v.name} (${v.lang})`;
+        if (v.lang.includes("hi") || v.lang.includes("en-IN")) o.selected = true;
+        sel.appendChild(o);
+      });
+    }
+    if ("speechSynthesis" in window) { populateVoices(); speechSynthesis.onvoiceschanged = populateVoices; }
+
+    function openModal(id) {
+      if (id === "memModal") document.getElementById("memoryBox").value = localStorage.getItem("kira_long_memory") || "";
+      if (id === "voiceModal") {
+        const sig = localStorage.getItem("arvind_voice_print");
+        document.getElementById("voicePrintStatus").textContent = sig ? `✅ Voice-Print Active (ID: ${sig})` : "Abhi register nahi hai (Voice Lock koi bhi phrase se khulega).";
+      }
+      document.getElementById(id).style.display = "flex";
+    }
+    function closeModals() { document.querySelectorAll(".modal").forEach(m => (m.style.display = "none")); }
+    function saveMemoryManual() {
+      localStorage.setItem("kira_long_memory", document.getElementById("memoryBox").value);
+      closeModals();
+    }
+    function clearChatHistory() {
+      chatHistory = [];
+      localStorage.removeItem("kira_chat_hist");
+      alert("Chat history clear ho gayi (Long-term memory safe hai).");
+    }
+    function saveStudio() {
+      localStorage.setItem("kira_hook", document.getElementById("hookUrlInput").value.trim());
+      closeModals();
+    }
+    function copyLatestCode() {
+      if (!latestCode) return;
+      navigator.clipboard.writeText(latestCode);
+      alert("Code Copied!");
+    }
+  </script>
+</body>
+</html>
