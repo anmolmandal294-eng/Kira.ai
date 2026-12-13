@@ -722,13 +722,18 @@
     let lastHandledText = "";
     let lastHandledAt = 0;
     let isThinking = false;
+    let commandSeq = 0;
+    let activeCommandAbort = null;
+    let currentSpokenText = "";
+    let lastBargeText = "";
+    let lastBargeAt = 0;
     // Poore vaakya ko ikattha karne ke liye buffers
     let finalBuf = "";
     let interimBuf = "";
     let consumedCount = 0;
     let lastResultsLength = 0;
     // Aakhri word ke baad itna wait, phir hi jawab
-    const END_OF_SPEECH_MS = 650;
+    const END_OF_SPEECH_MS = 420;
     let voiceEnergy = 0;
     let liveCameraStream = null;
     let currentCamFacing = "environment";
@@ -901,12 +906,61 @@
       speakingSince = 0;
       ignoreEchoUntil = 0;
       latestTranscript = "";
+      currentSpokenText = "";
       finalBuf = "";
       interimBuf = "";
       consumedCount = lastResultsLength;
       clearTimeout(silenceTimer);
       voiceEnergy = 0.85;
+      pendingPlay = null;
       document.getElementById("statusText").textContent = isLocked ? "LISTENING PASSWORD..." : "LISTENING BOSS...";
+    }
+
+    // Chal raha AI kaam (brain call / calendar / action) turant rok deta hai
+    function cancelActiveWork() {
+      commandSeq++;
+      if (activeCommandAbort) {
+        try { activeCommandAbort.abort(); } catch (e) {}
+        activeCommandAbort = null;
+      }
+      isThinking = false;
+      const tag = document.getElementById("engineTag");
+      if (tag) tag.textContent = "SYNC";
+    }
+
+    // KIRA ki apni aawaaz ko Boss ki baat na samjhe (echo filter)
+    function isEchoOfKira(text) {
+      const words = s => String(s || "").toLowerCase()
+        .replace(/[^\w\u0900-\u097F\s]/g, " ")
+        .split(/\s+/).filter(w => w.length > 2);
+      const said = words(text);
+      const mine = words(currentSpokenText);
+      if (!said.length) return true;
+      if (!mine.length) return false;
+      let hit = 0;
+      said.forEach(w => { if (mine.indexOf(w) !== -1) hit++; });
+      return hit / said.length >= 0.5;
+    }
+
+    // Boss ne beech me baat ki -> KIRA ruki aur naya order le liya
+    function bargeIn(text) {
+      const said = String(text || "").replace(/\s+/g, " ").trim();
+      if (said && said.toLowerCase() === lastBargeText && Date.now() - lastBargeAt < 1500) return;
+      lastBargeText = said.toLowerCase();
+      lastBargeAt = Date.now();
+
+      cancelActiveWork();
+      interruptSpeechImmediately();
+      if (!said) {
+        document.getElementById("captionBox").textContent = "Yes Boss, ruk gayi hoon.";
+        return;
+      }
+      document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(said) + "</span>";
+      document.getElementById("statusText").textContent = "LISTENING BOSS...";
+      // Wahi vaakya dobara flush hokar double reply na de
+      lastHandledText = said;
+      lastHandledAt = Date.now();
+      setTimeout(() => processImmediateCommand(said), 0);
     }
 
     /* ============================================================
@@ -1215,11 +1269,21 @@
         latestTranscript = fullText;
         if (!fullText) return;
 
-        // Anti-echo: bolte waqt sirf "stop"/"ruko" sun leti hai
-        if (isSpeaking || Date.now() < ignoreEchoUntil) {
-          if (/^(stop|ruko|chup|रुको|चुप)$/i.test(fullText)) {
-            interruptSpeechImmediately();
+        // BARGE-IN: KIRA bol rahi ho ya soch rahi ho, tab bhi Boss ka order sunte hain
+        if (isSpeaking || isThinking || Date.now() < ignoreEchoUntil) {
+          const said = fullText.toLowerCase().replace(/[^\w\u0900-\u097F\s]/g, "").trim();
+          // 1. Rukne ka seedha order
+          if (/^(stop|ruko|ruk jao|chup|chup raho|band|band karo|quiet|silence|रुको|चुप|बंद)$/.test(said)) {
+            bargeIn("");
+            return;
           }
+          // 2. Apni hi aawaaz (echo) ho to chhod do
+          if (isEchoOfKira(fullText)) return;
+          // 3. Abhi soch rahi ho to ek shabd ka shor bhi naya order mana jata hai
+          if (!said) return;
+          const wordCount = said.split(" ").filter(Boolean).length;
+          if (wordCount < (isSpeaking ? 2 : 1)) return;
+          bargeIn(said);
           return;
         }
 
@@ -1367,8 +1431,8 @@
         return;
       }
 
-      // Jawab taiyar ho raha ho to naya command nahi lete
-      if (isThinking) return;
+      // Jawab taiyar ho raha ho to purana kaam chhod kar naya order lete hain
+      if (isThinking) cancelActiveWork();
 
       // 2. DORMANT -> INSTANT WAKE ON CALLING KIRA
       if (isDormant) {
@@ -1567,6 +1631,7 @@
       u.lang = "hi-IN";
       u.pitch = 1.08;
       u.rate = 1.04;
+      currentSpokenText = String(text || "");
 
       // FIX: onend kabhi na aaye to bhi mic wapas chalu ho jata hai
       let done = false;
@@ -1587,6 +1652,7 @@
       interruptSpeechImmediately();
       isSpeaking = true;
       speakingSince = Date.now();
+      currentSpokenText = message;
       latestTranscript = "";
       clearTimeout(silenceTimer);
 
@@ -1598,7 +1664,8 @@
       const finishSpeaking = () => {
         isSpeaking = false;
         speakingSince = 0;
-        ignoreEchoUntil = Date.now() + 700;
+        ignoreEchoUntil = Date.now() + 300;
+        currentSpokenText = "";
         latestTranscript = "";
         activeAudio = null;
         speechAbortController = null;
@@ -1748,6 +1815,13 @@
       const imgPayload = pendingImageBase64;
       pendingImageBase64 = "";
 
+      // Naya order aaya to purana AI call turant cancel
+      const mySeq = ++commandSeq;
+      if (activeCommandAbort) { try { activeCommandAbort.abort(); } catch (e) {} }
+      const ctrl = new AbortController();
+      activeCommandAbort = ctrl;
+      const stopTimer = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 20000);
+
       isThinking = true;
       document.getElementById("statusText").textContent = "RESPONDING...";
       document.getElementById("engineTag").textContent = "SYNC";
@@ -1757,9 +1831,10 @@
         const res = await fetch(WORKER_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: ctrl.signal,
           body: JSON.stringify({
             prompt: userMsg,
-            history: chatHistory,
+            history: chatHistory.slice(-8),
             memory: savedMemory,
             contacts: savedContacts,
             tasks: savedTasks,
@@ -1772,6 +1847,10 @@
             localTime: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
           })
         });
+
+        clearTimeout(stopTimer);
+        // Beech me naya order aaya to is jawab ko chhod do
+        if (mySeq !== commandSeq) return;
 
         // FIX: HTTP error par saaf message, JSON crash nahi
         if (!res.ok) throw new Error("server " + res.status);
@@ -1844,6 +1923,9 @@
         document.getElementById("captionBox").innerHTML = '<span class="user-echo">Arvind Boss: ' + escapeHtml(userMsg) + "</span>" + escapeHtml(spoken);
         speakFast(spoken);
       } catch (e) {
+        clearTimeout(stopTimer);
+        if (mySeq !== commandSeq) return;
+        if (e && e.name === "AbortError") return;
         document.getElementById("statusText").textContent = "KIRA ONLINE";
         const netErr = ensureBossOpener("network issue aa raha hai: " + (e && e.message ? e.message : "unknown"));
         document.getElementById("captionBox").textContent = netErr;
@@ -1858,6 +1940,50 @@
     let agentOff = false;
     let agentEventCache = [];
     let agentInboxCache = [];
+
+    const APP_LABEL = {
+      instagram: "Instagram", whatsapp: "WhatsApp", youtube: "YouTube", telegram: "Telegram",
+      facebook: "Facebook", gmail: "Gmail", spotify: "Spotify", maps: "Maps",
+      chrome: "Chrome", camera: "Camera", settings: "Settings", phone: "Phone"
+    };
+    const APP_ALIAS = {
+      instagram: ["instagram", "insta", "इंस्टाग्राम"],
+      whatsapp: ["whatsapp", "whats app", "व्हाट्सएप", "वाट्सएप"],
+      youtube: ["youtube", "यूट्यूब"],
+      telegram: ["telegram", "टेलीग्राम"],
+      facebook: ["facebook", "फेसबुक"],
+      gmail: ["gmail", "जीमेल"],
+      spotify: ["spotify", "स्पॉटिफाई"],
+      maps: ["google maps", "maps", "नक्शा"],
+      chrome: ["chrome", "क्रोम", "ब्राउज़र"],
+      camera: ["camera", "कैमरा"],
+      settings: ["settings", "सेटिंग्स"],
+      phone: ["dialer", "phone app"]
+    };
+    const APP_PACKAGE = {
+      instagram: "com.instagram.android",
+      whatsapp: "com.whatsapp",
+      youtube: "com.google.android.youtube",
+      telegram: "org.telegram.messenger",
+      facebook: "com.facebook.katana",
+      gmail: "com.google.android.gm",
+      spotify: "com.spotify.music",
+      maps: "com.google.android.apps.maps",
+      chrome: "com.android.chrome",
+      settings: "com.android.settings",
+      phone: "com.android.dialer"
+    };
+    const APP_WEB = {
+      instagram: "https://www.instagram.com/",
+      whatsapp: "https://web.whatsapp.com/",
+      youtube: "https://m.youtube.com/",
+      telegram: "https://web.telegram.org/",
+      facebook: "https://m.facebook.com/",
+      gmail: "https://mail.google.com/",
+      spotify: "https://open.spotify.com/",
+      maps: "https://maps.google.com/",
+      chrome: "https://www.google.com/"
+    };
 
     const AGENT_ACTION_TYPES = [
       "calendar_create", "calendar_update", "calendar_delete", "calendar_show",
@@ -1987,6 +2113,39 @@
         }).catch(() => {});
         return true;
       } catch (e) { return false; }
+    }
+
+    /* ---------- APP OPENER (bina bridge ke bhi app khulti hai) ---------- */
+    function openApp(rawName) {
+      const key = String(rawName || "").toLowerCase().trim();
+      // 1. MacroDroid bridge ho to wahi sabse pukhta raasta
+      phoneBridge({ type: "open_app", app: key });
+
+      if (key === "camera") { startLiveCamera("environment", true); return true; }
+      const pkg = APP_PACKAGE[key];
+      const web = APP_WEB[key];
+      if (!pkg && !web) { showToast("App bridge par bheja: " + key); return false; }
+
+      const isAndroid = /Android/i.test(navigator.userAgent);
+      if (isAndroid && pkg) {
+        // Android intent URL seedha app kholta hai
+        window.location.href = "intent://#Intent;package=" + pkg + ";end";
+      }
+      // App na khule to 1.4s baad web version
+      if (web) {
+        setTimeout(() => {
+          if (document.visibilityState === "visible") window.location.href = web;
+        }, 1400);
+      }
+      showToast((APP_LABEL[key] || key) + " khol rahi hoon");
+      return true;
+    }
+
+    function findAppInText(t) {
+      for (const key of Object.keys(APP_ALIAS)) {
+        if (APP_ALIAS[key].some(a => t.indexOf(a) !== -1)) return key;
+      }
+      return "";
     }
 
     /* ---------- SCHEDULER ---------- */
@@ -2226,16 +2385,25 @@
         return true;
       }
 
-      if (/(instagram|इंस्टाग्राम)/.test(t)) {
+      // Instagram DM (sirf jab naam + message mile)
+      if (/(instagram|insta|इंस्टाग्राम)/.test(t) && extractTargetName(cmd)) {
         const name = extractTargetName(cmd);
-        if (name) {
-          phoneBridge({ type: "instagram_dm", to: name, text: extractMessageText(cmd) });
-          replyVoice("Instagram par " + name + " ko message bhej rahi hoon.");
-        } else {
-          phoneBridge({ type: "open_app", app: "instagram" });
-          replyVoice("Instagram khol rahi hoon.");
-        }
+        const sent = phoneBridge({ type: "instagram_dm", to: name, text: extractMessageText(cmd) });
+        openApp("instagram");
+        replyVoice(sent
+          ? "Instagram par " + name + " ko message bhej rahi hoon."
+          : "Instagram khol rahi hoon. DM bhejne ke liye phone bridge chalu karna hoga.");
         return true;
+      }
+
+      // Koi bhi app kholna (Instagram, WhatsApp, YouTube, Gmail...)
+      if (/(kholo|khol do|khol|open|चालू|खोलो|खोल दो|launch)/.test(t)) {
+        const app = findAppInText(t);
+        if (app) {
+          openApp(app);
+          replyVoice((APP_LABEL[app] || app) + " khol rahi hoon.");
+          return true;
+        }
       }
 
       if (/(message|msg|whatsapp|sms|मैसेज)/.test(t) && /(ko message|ko msg|ko whatsapp|ko sms|kar dena|bhej dena|send kar)/.test(t)) {
@@ -2374,8 +2542,14 @@
           setAlarmIntent(at);
           return;
         }
-        if (act.type === "call_answer" || act.type === "call_end" || act.type === "open_app" ||
-            act.type === "send_message" || act.type === "instagram_dm" || act.type === "instagram_open") {
+        if (act.type === "open_app" || act.type === "instagram_open") {
+          const app = String(act.app || "instagram").toLowerCase();
+          openApp(app);
+          replyVoice((APP_LABEL[app] || app) + " khol rahi hoon.");
+          return;
+        }
+        if (act.type === "call_answer" || act.type === "call_end" ||
+            act.type === "send_message" || act.type === "instagram_dm") {
           const ok = phoneBridge(act);
           showToast(ok ? "Phone bridge: " + act.type : "Phone bridge set nahi hai (MacroDroid webhook)");
           return;
