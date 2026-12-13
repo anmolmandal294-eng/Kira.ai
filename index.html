@@ -736,7 +736,7 @@
     let consumedCount = 0;
     let lastResultsLength = 0;
     // Aakhri word ke baad itna wait, phir hi jawab
-    const END_OF_SPEECH_MS = 140;
+    const END_OF_SPEECH_MS = 90;
     // Password gate: page khulte hi KIRA khud password maangti hai
     let bootPrompted = false;
     let passPromptCount = 0;
@@ -1315,7 +1315,7 @@
         // MIC FIX: adhoora vaakya (interim) ho to zyada wait, taaki beech ka pause
         // baat ko nahi kaate. Poora final vaakya ho to turant jawab.
         clearTimeout(silenceTimer);
-        const waitMs = interimBuf ? 220 : (finalBuf ? END_OF_SPEECH_MS : 200);
+        const waitMs = interimBuf ? 150 : (finalBuf ? END_OF_SPEECH_MS : 120);
         silenceTimer = setTimeout(flushSpeech, waitMs);
       };
 
@@ -3136,12 +3136,22 @@
 
               ws.send(JSON.stringify({
                 setup: {
-                  model: data.model || "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                  model: data.model || "models/gemini-2.5-flash-native-audio-preview-09-2025",
                   generationConfig: {
                     responseModalities: ["AUDIO"],
+                    thinkingConfig: /gemini-2\.5/i.test(data.model || "") ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" },
                     speechConfig: {
                       voiceConfig: { prebuiltVoiceConfig: { voiceName: data.voice || "Aoede" } }
                     }
+                  },
+                  realtimeInputConfig: {
+                    automaticActivityDetection: {
+                      startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+                      endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+                      prefixPaddingMs: 80,
+                      silenceDurationMs: 200
+                    },
+                    activityHandling: "START_OF_ACTIVITY_INTERRUPTS"
                   },
                   inputAudioTranscription: {},
                   outputAudioTranscription: {},
@@ -3187,7 +3197,7 @@
                         "1. LOCKED MODE: Agar system LOCKED hai, to sabse pehle Boss se unka voice password maango ('Boss, access ke liye apna voice password boliye.'). Jab tak Boss sahi password ('" + getVoicePassword() + "') na bolein, koi bhi task mat karo aur sirf password maango. Jaise hi Boss password bolein, TURANT `verify_voice_password` tool call karo.",
                         "2. UNLOCKED MODE: Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
                         "3. Bilkul asli insaan ki tarah chhote, natural aur clear Hinglish vaakyon mein baat karo. Normal sawal ka jawab 1-2 chhote sentences mein do.",
-                        "4. MANDATORY TOOL RULE: Jab bhi Arvind Boss kisi bhi app ko kholne (Instagram, WhatsApp, YouTube, Gmail, Spotify, Maps, Chrome, Settings, Phone), camera on/off/scan, alarm, message, call, calendar, ya code ke liye bolein, to bina soche TURANT `execute_kira_task` tool call karo. Kabhi mat kaho ki tum app nahi khol sakti—tool call karte hi app khul jayegi.",
+                        "4. MANDATORY TOOL RULE: Sirf jab Boss koi DEVICE ACTION bolein (app kholna, camera on/off/scan, alarm, message, call, calendar, ya code likhna) tabhi `execute_kira_task` call karo. Baaki har normal sawal, baatcheet, aur jaankari ka jawab bina tool call kiye seedha turant aawaaz mein do.",
                         "Live Telemetry: " + liveBatterySummary + " | " + liveWeatherSummary,
                         "Active Projects: " + projs,
                         contacts ? ("Saved Contacts: " + contacts) : "",
@@ -3442,9 +3452,11 @@
             document.getElementById("statusText").textContent = "LISTENING BOSS...";
           }
         }
-        let bin = "";
         const bytes = new Uint8Array(i16.buffer);
-        for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+        let bin = "";
+        for (let i = 0; i < bytes.byteLength; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
         this.ws.send(JSON.stringify({
           realtimeInput: {
             mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: btoa(bin) }]
@@ -3460,7 +3472,7 @@
 
           if (this.inCtx.audioWorklet && typeof Blob !== "undefined") {
             try {
-              const workletCode = "class KPCM extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c);return true;}}registerProcessor('kpcm',KPCM);";
+              const workletCode = "class KPCM extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(512);this.n=0;}process(i){const c=i[0]&&i[0][0];if(!c)return true;for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n>=512){this.port.postMessage(this.b.slice());this.n=0;}}return true;}}registerProcessor('kpcm',KPCM);";
               const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
               await this.inCtx.audioWorklet.addModule(blobUrl);
               URL.revokeObjectURL(blobUrl);
