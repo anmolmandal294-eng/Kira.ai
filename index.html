@@ -656,6 +656,7 @@
 
         <label style="font-size:0.7rem;">Voice Output Engine:</label>
         <select id="voiceModeSelect">
+          <option value="live">Gemini Live Human Voice (Real-Time WebSocket + Interruption)</option>
           <option value="cloud">Neural Cloud Voice (Consistent Hindi/English)</option>
           <option value="instant">Ultra-Fast Device Female Voice (0ms Delay)</option>
         </select>
@@ -721,6 +722,8 @@
     let latestTranscript = "";
     let lastHandledText = "";
     let lastHandledAt = 0;
+    let lastUserVoiceAt = Date.now();
+    let backgroundJobSeq = 0;
     let isThinking = false;
     let commandSeq = 0;
     let activeCommandAbort = null;
@@ -1361,6 +1364,15 @@
       }
     }, 800);
 
+    // AUTO-SLEEP: 30s tak koi baat nahi -> standby (battery + API bachta hai)
+    // "Hey Kira" bolne par turant wapas live.
+    setInterval(() => {
+      if (isLocked || isDormant || agentOff) return;
+      if (isSpeaking || isThinking || liveCameraStream) return;
+      if (Date.now() - lastUserVoiceAt < 30000) return;
+      setDormant(true);
+    }, 5000);
+
     window.addEventListener("pagehide", () => stopLiveCamera(false));
 
     // FIX: tap ki zarurat nahi. Mic khud chalu hota hai.
@@ -1429,6 +1441,7 @@
       if (cleanedFull === lastHandledText && now - lastHandledAt < 600) return;
       lastHandledText = cleanedFull;
       lastHandledAt = now;
+      lastUserVoiceAt = now;
 
       // FIX: yahan recognition.stop() tha. Woh baat ke beech me mic band karta tha.
       // Ab mic kabhi band nahi hota, isliye aage ke shabd bhi pakde jate hain.
@@ -1551,6 +1564,7 @@
     function setDormant(sleep) {
       if (isLocked) return;
       isDormant = !!sleep;
+      if (!isDormant) lastUserVoiceAt = Date.now();
       document.body.classList.toggle("state-dormant", isDormant);
       document.getElementById("statusText").textContent = isDormant ? "STANDBY (HEY KIRA)" : "KIRA ONLINE";
       if (isDormant) {
@@ -1773,7 +1787,7 @@
         }
       };
 
-      const voiceMode = lsGet("kira_voice_mode", "cloud");
+      const voiceMode = lsGet("kira_voice_mode", "live");
       if (voiceMode === "instant") {
         document.getElementById("voiceEngineDiag").textContent = "Active Voice: Instant Device Female";
         speakWithDeviceFemale(message, finishSpeaking);
@@ -1901,13 +1915,114 @@
       return text.replace(re, "").trim();
     }
 
-    async function executeAgentCommand(userMsg, directUrl) {
+    /* ============================================================
+       8a. ORCHESTRATOR — background specialist agents
+       KIRA turant bolti hai; lamba code/research kaam peeche chalta hai.
+       Kaam khatam hote hi jawab khud aata hai.
+       ============================================================ */
+    const BACKGROUND_TASK_RE = /(code\s*(likho|likh\s*do|banao|bana\s*do|review|check|theek\s*karo|fix)|poora\s*code|full\s*code|script\s*(likho|banao)|html\s*(page|file)|webpage\s*(banao|bana\s*do)|website\s*(banao|bana\s*do)|research\s*karo|detail\s*me\s*(batao|samjhao)|plan\s*(banao|bana\s*do)|project\s*banao|link\s*(padho|check\s*karo))/i;
+
+    function shouldUseBackgroundAgent(cmd, directUrl) {
+      if (!agentReady()) return false;
+      if (directUrl && /^https?:/i.test(directUrl)) return true;
+      const text = String(cmd || "");
+      return text.length > 220 || BACKGROUND_TASK_RE.test(text);
+    }
+
+    function sleepMs(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    function startBackgroundAgent(kind, prompt, directUrl) {
+      const myJob = ++backgroundJobSeq;
+      const isCode = kind === "code";
+      const ack = isCode
+        ? "Yes Boss, coding agent ko background me laga diya hai. Main aapki baat sun rahi hoon, bataiye aur kya karna hai?"
+        : "Yes Boss, research agent kaam par hai. Tab tak boliye, aur kya karna hai?";
+      document.getElementById("statusText").textContent = isCode ? "AGENT: CODE" : "AGENT: RESEARCH";
+      document.getElementById("engineTag").textContent = isCode ? "CODE" : "WEB";
+      document.getElementById("captionBox").textContent = ack;
+      speakFast(ack);
+
+      (async () => {
+        try {
+          const start = await agentFetch("/agent", {
+            method: "POST",
+            body: JSON.stringify({
+              kind: kind,
+              prompt: prompt,
+              targetUrl: directUrl || "",
+              memory: lsGet("kira_long_memory", ""),
+              localTime: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+            })
+          });
+          if (!start || !start.id) throw new Error("agent start fail");
+          let job = null;
+          for (let i = 0; i < 45; i++) {
+            if (myJob !== backgroundJobSeq) return;
+            await sleepMs(2000);
+            const got = await agentFetch("/agent", null, { id: start.id });
+            if (got && (got.status === "done" || got.status === "error")) { job = got; break; }
+          }
+          if (myJob !== backgroundJobSeq) return;
+          if (!job) throw new Error("timeout");
+          if (job.status === "error") throw new Error(job.error || "agent fail");
+          await presentBackgroundResult(kind, String(job.reply || ""), String(job.engine || ""));
+        } catch (e) {
+          if (myJob !== backgroundJobSeq) return;
+          const msgText = String((e && e.message) || "unknown");
+          // Purana worker deploy ho to /agent nahi milta -> normal brain par wapas
+          if (/agent 404|job not found/.test(msgText)) {
+            executeAgentCommand(prompt, directUrl, true);
+            return;
+          }
+          const msg = ensureBossOpener("background agent fail hua: " + msgText);
+          document.getElementById("statusText").textContent = "KIRA ONLINE";
+          document.getElementById("captionBox").textContent = msg;
+          speakFast(msg);
+        }
+      })();
+    }
+
+    async function presentBackgroundResult(kind, reply, engine) {
+      let text = String(reply || "").trim();
+      const codeBlocks = [...text.matchAll(/```[a-zA-Z]*\n([\s\S]*?)```/g)].map(m => m[1]);
+      if (codeBlocks.length) {
+        latestCode = codeBlocks.join("\n\n");
+        const box = document.getElementById("codeDisplay");
+        if (box) box.textContent = latestCode;
+      }
+      text = text.replace(/\[(LEARN|PROJECT|TASK|ACTION):[\s\S]*?\]/g, " ").replace(/[#*`]/g, " ").replace(/\s+/g, " ").trim();
+      const spoken = codeBlocks.length
+        ? "Yes Boss, poora code taiyar hai. Code tab me daal diya hai. Chahein to padh kar sunau?"
+        : ensureBossOpener((text || "Kaam poora ho gaya Boss.").slice(0, 280));
+
+      // Boss abhi bol rahe hain to chup raho, baad me bolo
+      for (let i = 0; i < 15 && (isSpeaking || isThinking); i++) await sleepMs(1000);
+
+      document.getElementById("engineTag").textContent = String(engine || (kind === "code" ? "CODE" : "WEB")).slice(0, 6).toUpperCase();
+      document.getElementById("statusText").textContent = "KIRA ONLINE";
+      document.getElementById("captionBox").innerHTML = '<span class="user-echo">Agent (' + escapeHtml(kind) + ')</span>' + escapeHtml(spoken);
+      chatHistory.push({ role: "user", content: "[" + kind + " agent] " + String(text).slice(0, 300) });
+      chatHistory.push({ role: "assistant", content: spoken });
+      if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
+      lsSet("kira_chat_hist", JSON.stringify(chatHistory));
+      showToast("Agent finished: " + kind);
+      speakFast(spoken);
+    }
+
+    async function executeAgentCommand(userMsg, directUrl, skipBackground) {
       const savedMemory = lsGet("kira_long_memory", "");
       const savedContacts = lsGet("kira_contacts", "");
       const savedTasks = lsGet("kira_agent_tasks", "");
       const savedProjects = lsGet("kira_projects", DEFAULT_PROJECTS) || DEFAULT_PROJECTS;
       const imgPayload = pendingImageBase64;
       pendingImageBase64 = "";
+
+      // ORCHESTRATOR: lamba code/research kaam background agent ko de do,
+      // taaki Boss se baat-cheet kabhi na ruke.
+      if (!skipBackground && !imgPayload && shouldUseBackgroundAgent(userMsg, directUrl)) {
+        startBackgroundAgent(directUrl ? "research" : "code", userMsg, directUrl);
+        return;
+      }
 
       // Naya order aaya to purana AI call turant cancel
       const mySeq = ++commandSeq;
@@ -2700,7 +2815,7 @@
       document.getElementById("colabKeyInput").value = lsGet("kira_colab_key", "sk-my-secret-agent-key-123");
       document.getElementById("voicePassInput").value = lsGet("kira_voice_pass", "Arvind Boss");
       document.getElementById("hookUrlInput").value = lsGet("kira_hook", "");
-      document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "cloud");
+      document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "live");
       document.getElementById("agentApiInput").value = lsGet("kira_google_api", "");
       document.getElementById("agentKeyInput").value = lsGet("kira_agent_key", "");
       document.getElementById("gStatus").textContent = agentReady() ? "READY" : "NOT SET";
@@ -2799,5 +2914,315 @@
       speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
     }
   </script>
+
+  <script>
+    /* ============================================================
+       10. GEMINI MULTIMODAL LIVE AUDIO WEBSOCKET ENGINE
+       Real-time human-like female voice (Aoede) + instant barge-in +
+       auto-delegation to background NVIDIA/Gemini specialist agents.
+       ============================================================ */
+    const KiraLiveAudio = {
+      ws: null,
+      outCtx: null,
+      inCtx: null,
+      micStream: null,
+      processor: null,
+      connected: false,
+      connecting: false,
+      playQueue: [],
+      nextPlayTime: 0,
+
+      isEnabled() {
+        return lsGet("kira_voice_mode", "live") === "live";
+      },
+
+      async connect() {
+        if (this.connected || this.connecting || isLocked || agentOff) return false;
+        if (!this.isEnabled()) return false;
+        this.connecting = true;
+        try {
+          const data = await agentFetch("/live-token");
+          if (!data || !data.enabled || !data.wsUrl) {
+            this.connecting = false;
+            return false;
+          }
+
+          this.outCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+          if (this.outCtx.state === "suspended") await this.outCtx.resume();
+
+          this.micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+          });
+
+          await new Promise((resolve, reject) => {
+            const ws = new WebSocket(data.wsUrl);
+            this.ws = ws;
+            const timer = setTimeout(() => { try { ws.close(); } catch (e) {} reject(new Error("WS timeout")); }, 8000);
+
+            ws.onopen = () => {
+              clearTimeout(timer);
+              this.connected = true;
+              this.connecting = false;
+              const mem = lsGet("kira_long_memory", "");
+              const projs = lsGet("kira_projects", DEFAULT_PROJECTS);
+              const contacts = lsGet("kira_contacts", "");
+              ws.send(JSON.stringify({
+                setup: {
+                  model: data.model || "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                  generationConfig: {
+                    responseModalities: ["AUDIO"],
+                    speechConfig: {
+                      voiceConfig: { prebuiltVoiceConfig: { voiceName: data.voice || "Aoede" } }
+                    }
+                  },
+                  systemInstruction: {
+                    parts: [{
+                      text: [
+                        "Tum KIRA ho — Arvind Boss ki sharp, warm, natural human-like personal female executive assistant.",
+                        "Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
+                        "Bilkul asli insaan ki tarah chhote, natural Hinglish vaakyon mein baat karo. Robot jaisa lamba bhashan mat do.",
+                        "Live Telemetry: " + liveBatterySummary + " | " + liveWeatherSummary,
+                        "Active Projects: " + projs,
+                        contacts ? ("Contacts: " + contacts) : "",
+                        mem ? ("Memory: " + mem.slice(0, 1200)) : ""
+                      ].filter(Boolean).join("\n")
+                    }]
+                  }
+                }
+              }));
+              this._startMicStream();
+              document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
+              document.getElementById("voiceEngineDiag").textContent = "Active Voice: Gemini Live Human (Aoede WS)";
+              resolve(true);
+            };
+
+            ws.onmessage = async (ev) => {
+              try {
+                const raw = typeof ev.data === "string" ? ev.data : await ev.data.text();
+                const msg = JSON.parse(raw);
+
+                // Instant Barge-in when Boss interrupts
+                if (msg.serverContent && msg.serverContent.interrupted) {
+                  this.stopPlayback();
+                  isSpeaking = false;
+                  voiceEnergy = 0.7;
+                  document.getElementById("statusText").textContent = "LISTENING BOSS...";
+                  return;
+                }
+
+                const turn = msg.serverContent && msg.serverContent.modelTurn;
+                if (turn && Array.isArray(turn.parts)) {
+                  for (const p of turn.parts) {
+                    if (p.inlineData && p.inlineData.data) {
+                      isSpeaking = true;
+                      speakingSince = Date.now();
+                      voiceEnergy = 0.9;
+                      document.getElementById("statusText").textContent = "KIRA SPEAKING...";
+                      this._enqueuePCM24k(p.inlineData.data);
+                    }
+                    if (p.text) {
+                      document.getElementById("captionBox").textContent = ensureBossOpener(p.text);
+                    }
+                  }
+                }
+
+                if (msg.serverContent && msg.serverContent.turnComplete) {
+                  setTimeout(() => {
+                    if (this.playQueue.length === 0) {
+                      isSpeaking = false;
+                      speakingSince = 0;
+                      if (this.connected && !isDormant) {
+                        document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
+                      }
+                    }
+                  }, 250);
+                }
+              } catch (e) {}
+            };
+
+            ws.onerror = () => {
+              clearTimeout(timer);
+              this.connected = false;
+              this.connecting = false;
+              reject(new Error("WS error"));
+            };
+
+            ws.onclose = () => {
+              this.connected = false;
+              this.connecting = false;
+              this._stopMicStream();
+              if (!isLocked && !isDormant && !agentOff) {
+                document.getElementById("statusText").textContent = "KIRA ONLINE";
+              }
+            };
+          });
+          return true;
+        } catch (e) {
+          this.connected = false;
+          this.connecting = false;
+          return false;
+        }
+      },
+
+      sendTextTurn(text) {
+        if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+        this.stopPlayback();
+        this.ws.send(JSON.stringify({
+          clientContent: {
+            turns: [{ role: "user", parts: [{ text: String(text) }] }],
+            turnComplete: true
+          }
+        }));
+        return true;
+      },
+
+      _startMicStream() {
+        try {
+          this.inCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+          const source = this.inCtx.createMediaStreamSource(this.micStream);
+          const processor = this.inCtx.createScriptProcessor(4096, 1, 1);
+          source.connect(processor);
+          processor.connect(this.inCtx.destination);
+          this.processor = processor;
+
+          processor.onaudioprocess = (e) => {
+            if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+            if (isDormant || isLocked || agentOff) return;
+            const f32 = e.inputBuffer.getChannelData(0);
+            let sum = 0;
+            const i16 = new Int16Array(f32.length);
+            for (let i = 0; i < f32.length; i++) {
+              const s = Math.max(-1, Math.min(1, f32[i]));
+              sum += s * s;
+              i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            const rms = Math.sqrt(sum / f32.length);
+            if (rms > 0.02) {
+              voiceEnergy = Math.min(1, rms * 6);
+              lastUserVoiceAt = Date.now();
+            }
+            let bin = "";
+            const bytes = new Uint8Array(i16.buffer);
+            for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+            this.ws.send(JSON.stringify({
+              realtimeInput: {
+                mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: btoa(bin) }]
+              }
+            }));
+          };
+        } catch (e) {}
+      },
+
+      _stopMicStream() {
+        if (this.processor) { try { this.processor.disconnect(); } catch (e) {} this.processor = null; }
+        if (this.micStream) { try { this.micStream.getTracks().forEach(t => t.stop()); } catch (e) {} this.micStream = null; }
+        if (this.inCtx) { try { this.inCtx.close(); } catch (e) {} this.inCtx = null; }
+      },
+
+      _enqueuePCM24k(b64) {
+        if (!this.outCtx) return;
+        if (this.outCtx.state === "suspended") this.outCtx.resume().catch(() => {});
+        const raw = atob(b64);
+        const buf = new ArrayBuffer(raw.length);
+        const view = new Uint8Array(buf);
+        for (let i = 0; i < raw.length; i++) view[i] = raw.charCodeAt(i);
+        const i16 = new Int16Array(buf);
+        const f32 = new Float32Array(i16.length);
+        for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+
+        const audioBuf = this.outCtx.createBuffer(1, f32.length, 24000);
+        audioBuf.getChannelData(0).set(f32);
+
+        const src = this.outCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(this.outCtx.destination);
+        src.onended = () => {
+          const idx = this.playQueue.indexOf(src);
+          if (idx !== -1) this.playQueue.splice(idx, 1);
+          if (this.playQueue.length === 0) {
+            isSpeaking = false;
+            speakingSince = 0;
+            if (this.connected && !isDormant) {
+              document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
+            }
+          }
+        };
+
+        const now = this.outCtx.currentTime;
+        if (this.nextPlayTime < now) this.nextPlayTime = now;
+        src.start(this.nextPlayTime);
+        this.nextPlayTime += audioBuf.duration;
+        this.playQueue.push(src);
+      },
+
+      stopPlayback() {
+        while (this.playQueue.length) {
+          const s = this.playQueue.pop();
+          try { s.stop(); } catch (e) {}
+        }
+        if (this.outCtx) this.nextPlayTime = this.outCtx.currentTime;
+      },
+
+      disconnect() {
+        this.stopPlayback();
+        this._stopMicStream();
+        if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; }
+        this.connected = false;
+        this.connecting = false;
+      }
+    };
+
+    // Hook KiraLiveAudio cleanly into existing unlock, sleep, lock, and interrupt flows
+    const _origInterrupt = interruptSpeechImmediately;
+    interruptSpeechImmediately = function () {
+      _origInterrupt();
+      if (typeof KiraLiveAudio !== "undefined") KiraLiveAudio.stopPlayback();
+    };
+
+    const _origVerifyPass = verifySpokenPassword;
+    verifySpokenPassword = function (spokenText) {
+      const wasLocked = isLocked;
+      _origVerifyPass(spokenText);
+      if (wasLocked && !isLocked && KiraLiveAudio.isEnabled()) {
+        setTimeout(() => KiraLiveAudio.connect(), 1800);
+      }
+    };
+
+    const _origSetDormant = setDormant;
+    setDormant = function (sleep) {
+      _origSetDormant(sleep);
+      if (sleep) {
+        KiraLiveAudio.disconnect();
+      } else if (!isLocked && KiraLiveAudio.isEnabled()) {
+        KiraLiveAudio.connect();
+      }
+    };
+
+    const _origLockSystem = lockSystem;
+    lockSystem = function () {
+      KiraLiveAudio.disconnect();
+      _origLockSystem();
+    };
+
+    const _origDeactivate = deactivateAgent;
+    deactivateAgent = function () {
+      KiraLiveAudio.disconnect();
+      _origDeactivate();
+    };
+
+    // Route normal voice chat through Gemini Live WebSocket when connected,
+    // while keeping local actions, calendar, camera, and background code/research agents untouched!
+    const _origExecuteCmd = executeAgentCommand;
+    executeAgentCommand = async function (userMsg, directUrl, skipBackground) {
+      const hasCamImg = Boolean(pendingImageBase64);
+      const isBgTask = !skipBackground && !hasCamImg && shouldUseBackgroundAgent(userMsg, directUrl);
+      if (!isBgTask && !hasCamImg && !directUrl && KiraLiveAudio.connected) {
+        document.getElementById("captionBox").innerHTML = '<span class="user-echo">Arvind Boss: ' + escapeHtml(userMsg) + '</span>Live voice streaming...';
+        if (KiraLiveAudio.sendTextTurn(userMsg)) return;
+      }
+      return _origExecuteCmd(userMsg, directUrl, skipBackground);
+    };
+  </script>
 </body>
+
 </html>
