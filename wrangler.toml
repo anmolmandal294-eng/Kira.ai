@@ -2,12 +2,12 @@ name = "kira"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-# KV banana: npx wrangler kv namespace create KIRA_KV
-# Jo id mile, use neeche daalein.
 [[kv_namespaces]]
 binding = "KIRA_KV"
 id = "PASTE_KV_ID_HERE"
 
-# Schedule queue har minute check hoti hai (12 baje message, alarm).
+[vars]
+GOOGLE_REDIRECT_URI = "https://kira.anmolmandal294.workers.dev/oauth/callback"
+
 [triggers]
 crons = ["* * * * *"]
