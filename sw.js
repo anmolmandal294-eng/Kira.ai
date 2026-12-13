@@ -1,5 +1,5 @@
 /* KIRA service worker — app shell cache. Worker/AI calls ko touch nahi karta. */
-const CACHE = "kira-shell-v6";
+const CACHE = "kira-shell-v11";
 const SHELL = ["./index.html", "./manifest.json", "./icon.svg"];
 
 self.addEventListener("install", event => {
@@ -8,7 +8,11 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener("fetch", event => {
