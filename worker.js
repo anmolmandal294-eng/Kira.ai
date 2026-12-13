@@ -136,7 +136,7 @@ async function handleTTS(request, env) {
             "ngrok-skip-browser-warning": "true"
           },
           body: JSON.stringify({ text: cleanText, language: "hi" }),
-          signal: AbortSignal.timeout(9000)
+          signal: AbortSignal.timeout(5000)
         });
         if (cRes.ok) {
           return new Response(cRes.body, {
@@ -551,7 +551,7 @@ async function handleBrain(request, env) {
     try {
       const q = encodeURIComponent(prompt.slice(0, 120));
       const sRes = await fetch("https://api.duckduckgo.com/?q=" + q + "&format=json&no_html=1&skip_disambig=1", {
-        signal: AbortSignal.timeout(7000)
+        signal: AbortSignal.timeout(2500)
       });
       const sData = await sRes.json();
       const snippet = sData.AbstractText || (sData.RelatedTopics && sData.RelatedTopics[0] && sData.RelatedTopics[0].Text) || "";
@@ -629,7 +629,7 @@ ${tasks || "None"}`;
         temperature: 0.45,
         max_tokens: 550
       }),
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(8000)
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d.error && d.error.message) || "Groq Err");
@@ -652,7 +652,7 @@ ${tasks || "None"}`;
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ contents: contentsPayload }),
-        signal: AbortSignal.timeout(25000)
+        signal: AbortSignal.timeout(9000)
       }
     );
     const d = await r.json().catch(() => ({}));
@@ -670,7 +670,7 @@ ${tasks || "None"}`;
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + env.OPENROUTER_KEY },
       body: JSON.stringify({ model: "openrouter/free", messages: messages, temperature: 0.45 }),
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(12000)
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d.error && d.error.message) || "OR Err");
@@ -685,13 +685,19 @@ ${tasks || "None"}`;
     ? [{ n: "Gemini 2.5", f: callGemini }, { n: "Groq Fast", f: callGroq }, { n: "OpenRouter", f: callOpenRouter }]
     : [{ n: "Groq Fast", f: callGroq }, { n: "Gemini 2.5", f: callGemini }, { n: "OpenRouter", f: callOpenRouter }];
 
+  const engineErrors = [];
   for (const engine of pipeline) {
     try {
       const reply = await engine.f();
       return json({ reply: reply, engine: engine.n });
-    } catch (e) {}
+    } catch (e) {
+      engineErrors.push(engine.n + ": " + ((e && e.message) || "fail"));
+    }
   }
-  return json({ error: "Yes Boss, saare AI engines abhi busy hain." }, 500);
+  try {
+    await env.KIRA_KV.put("last_ai_error", JSON.stringify({ at: Date.now(), errors: engineErrors }));
+  } catch (e) {}
+  return json({ error: "Yes Boss, saare AI engines abhi busy hain.", engines: engineErrors }, 500);
 }
 
 /* ============================================================
@@ -715,7 +721,23 @@ export default {
 
     if (url.pathname === "/status") {
       const refresh = await env.KIRA_KV.get("google_refresh");
-      return json({ ok: true, googleConnected: !!refresh });
+      let lastAIError = null;
+      try {
+        const raw = await env.KIRA_KV.get("last_ai_error");
+        if (raw) lastAIError = JSON.parse(raw);
+      } catch (e) {}
+      return json({
+        ok: true,
+        googleConnected: !!refresh,
+        engines: {
+          groq: !!env.GROQ_KEY,
+          gemini: !!env.GEMINI_KEY,
+          openrouter: !!env.OPENROUTER_KEY,
+          colab: !!env.COLAB_TTS_URL,
+          kv: !!env.KIRA_KV
+        },
+        lastAIError: lastAIError
+      });
     }
 
     if (url.pathname === "/events" && request.method === "GET") return handleEvents(url, env);
