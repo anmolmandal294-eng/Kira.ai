@@ -2,10 +2,6 @@ name = "kira"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-[[kv_namespaces]]
-binding = "KIRA_KV"
-id = "PASTE_KV_ID_HERE"
-
 [vars]
 GOOGLE_REDIRECT_URI = "https://kira.anmolmandal294.workers.dev/oauth/callback"
 
