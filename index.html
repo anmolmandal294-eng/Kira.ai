@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#030407" />
   <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-512.png" />
   <title>KIRA — Mark-HUD Neural OS</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <style>
@@ -1010,6 +1011,9 @@
         activeAudio.src = "";
         activeAudio = null;
       }
+      if (window.KiraAndroid && window.KiraAndroid.stopSpeaking) {
+        try { window.KiraAndroid.stopSpeaking(); } catch (e) {}
+      }
       if ("speechSynthesis" in window) {
         speechSynthesis.cancel();
       }
@@ -1950,6 +1954,24 @@
     }
 
     function speakWithDeviceFemale(text, onDone) {
+      if (window.KiraAndroid && window.KiraAndroid.speak) {
+        const fullStr = String(text || "").slice(0, 900);
+        currentSpokenText = fullStr;
+        let finished = false;
+        const finishNative = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(safetyNative);
+          window.__kiraAndroidTtsDone = null;
+          onDone();
+        };
+        const safetyNative = setTimeout(finishNative, Math.min(45000, fullStr.length * 140 + 4000));
+        window.__kiraAndroidTtsDone = finishNative;
+        try {
+          window.KiraAndroid.speak(fullStr);
+          return;
+        } catch (e) {}
+      }
       if (!("speechSynthesis" in window)) return onDone();
       speechSynthesis.cancel();
       const fullStr = String(text || "").slice(0, 900);
@@ -2656,6 +2678,14 @@
       const scheme = APP_SCHEME[key];
       if (!pkg && !web && !scheme) { showToast("App bridge par bheja: " + key); return false; }
 
+      if (window.KiraAndroid && window.KiraAndroid.openApp && pkg) {
+        try {
+          if (window.KiraAndroid.openApp(pkg)) {
+            showToast("Opening " + (APP_LABEL[key] || key) + "...");
+            return true;
+          }
+        } catch (e) {}
+      }
       const isAndroid = /Android/i.test(navigator.userAgent);
       if (isAndroid && pkg) {
         // Best Android Chrome universal launch: intent URI with package + browser fallback URL
@@ -2978,6 +3008,9 @@
       const label = "Alarm " + describeWhen(when);
       const item = addScheduled({ at: when.getTime(), kind: "alarm", time: time, label: label });
       postScheduleToServer(item);
+      if (window.KiraAndroid && window.KiraAndroid.setAlarm) {
+        try { window.KiraAndroid.setAlarm(when.getHours(), when.getMinutes(), label); } catch (e) {}
+      }
       phoneBridge({ type: "set_alarm", time: time });
       replyVoice("Alarm " + describeWhen(when) + " par lag gaya.");
     }
