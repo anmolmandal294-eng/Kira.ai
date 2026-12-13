@@ -1840,6 +1840,7 @@
       // All other workers/agents work silently and hand their output text to Aoede.
       if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
         if (KiraLiveAudio.connected && KiraLiveAudio.setupDone) {
+          isThinking = false;
           KiraLiveAudio.sendTextTurn("Boss ko yeh baat apni Aoede aawaaz mein seedha bolkar sunao: " + message);
           return;
         }
@@ -1888,9 +1889,11 @@
 
       try {
         speechAbortController = new AbortController();
-        const res = await fetch(WORKER_URL + "/tts", {
+        const ttsHeaders = { "Content-Type": "application/json" };
+        if (agentKey()) ttsHeaders["X-Kira-Key"] = agentKey();
+        const res = await fetch(agentApi() + "/tts", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: ttsHeaders,
           signal: speechAbortController.signal,
           body: JSON.stringify({
             text: message.slice(0, 600),
@@ -1990,17 +1993,43 @@
     }
 
     function extractTags(text, tag) {
-      // FIX: nested JSON (jaise {"a":{"b":1}}) bhi poora match hota hai
       const out = [];
-      const re = new RegExp("\\[" + tag + ":\\s*(\\{[\\s\\S]*?\\})\\]", "gi");
+      const prefixRe = new RegExp("\\[" + tag + ":\\s*\\{", "gi");
       let m;
-      while ((m = re.exec(text)) !== null) out.push(m[1]);
+      while ((m = prefixRe.exec(text)) !== null) {
+        let depth = 0;
+        let inStr = false;
+        let esc = false;
+        const start = m.index + m[0].length - 1;
+        for (let i = start; i < text.length; i++) {
+          const ch = text[i];
+          if (esc) { esc = false; continue; }
+          if (ch === "\\" && inStr) { esc = true; continue; }
+          if (ch === "\"") { inStr = !inStr; continue; }
+          if (!inStr) {
+            if (ch === "{") depth++;
+            else if (ch === "}") {
+              depth--;
+              if (depth === 0) {
+                out.push(text.slice(start, i + 1));
+                prefixRe.lastIndex = i + 1;
+                break;
+              }
+            }
+          }
+        }
+      }
       return out;
     }
 
     function stripTags(text, tag) {
-      const re = new RegExp("\\[" + tag + ":\\s*\\{[\\s\\S]*?\\}\\]", "gi");
-      return text.replace(re, "").trim();
+      let res = String(text || "");
+      const items = extractTags(res, tag);
+      for (const jsonStr of items) {
+        const escaped = jsonStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        res = res.replace(new RegExp("\\[" + tag + ":\\s*" + escaped + "\\s*\\]", "gi"), "");
+      }
+      return res.trim();
     }
 
     /* ============================================================
@@ -2125,9 +2154,11 @@
       voiceEnergy = 0.6;
 
       try {
-        const res = await fetch(WORKER_URL, {
+        const brainHeaders = { "Content-Type": "application/json" };
+        if (agentKey()) brainHeaders["X-Kira-Key"] = agentKey();
+        const res = await fetch(agentApi(), {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: brainHeaders,
           signal: ctrl.signal,
           body: JSON.stringify({
             prompt: userMsg,
@@ -2438,31 +2469,15 @@
       if (!pkg && !web && !scheme) { showToast("App bridge par bheja: " + key); return false; }
 
       const isAndroid = /Android/i.test(navigator.userAgent);
-      if (isAndroid) {
-        // Method 1: Direct custom URI scheme via hidden anchor click (bypasses async gesture block on Chrome)
-        if (scheme) {
-          try {
-            const a = document.createElement("a");
-            a.href = scheme;
-            a.style.display = "none";
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(() => a.remove(), 300);
-          } catch (e) {}
-        }
-        // Method 2: Android Intent fallback with S.browser_fallback_url so Chrome opens app or web seamlessly!
-        if (pkg) {
-          const fallbackParam = web ? ";S.browser_fallback_url=" + encodeURIComponent(web) : "";
-          setTimeout(() => {
-            if (document.visibilityState === "visible") {
-              window.location.href = "intent://#Intent;package=" + pkg + fallbackParam + ";end";
-            }
-          }, 250);
-        } else if (web) {
-          window.open(web, "_blank");
-        }
+      if (isAndroid && pkg) {
+        // Best Android Chrome universal launch: intent URI with package + browser fallback URL
+        const fb = web ? ";S.browser_fallback_url=" + encodeURIComponent(web) : "";
+        const intentUrl = "intent://#Intent;package=" + pkg + ";action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER" + fb + ";end";
+        window.location.assign(intentUrl);
+      } else if (scheme) {
+        window.location.assign(scheme);
       } else if (web) {
-        window.open(web, "_blank");
+        window.location.assign(web);
       }
       showToast("Opening " + (APP_LABEL[key] || key) + "...");
       return true;
@@ -3037,7 +3052,7 @@
     /* ============================================================
        10. GEMINI MULTIMODAL LIVE AUDIO WEBSOCKET ENGINE (v4 — Ultra-Low Latency + Instant Barge-In)
        - Low-latency 1024-sample audio frames (~64ms) instead of 4096 (~256ms)
-       - Explicit realtimeInputConfig automaticActivityDetection with START/END sensitivity HIGH & 250ms silence duration
+       - AudioWorklet 16kHz PCM streaming + input/output live transcription + instant local barge-in
        - Instant local barge-in detection on mic RMS + graceful WS auto-reconnect on unexpected drop
        ============================================================ */
     const KiraLiveAudio = {
@@ -3128,15 +3143,8 @@
                       voiceConfig: { prebuiltVoiceConfig: { voiceName: data.voice || "Aoede" } }
                     }
                   },
-                  realtimeInputConfig: {
-                    automaticActivityDetection: {
-                      disabled: false,
-                      startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
-                      endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-                      prefixPaddingMs: 80,
-                      silenceDurationMs: 260
-                    }
-                  },
+                  inputAudioTranscription: {},
+                  outputAudioTranscription: {},
                   tools: [{
                     functionDeclarations: [
                       {
@@ -3243,8 +3251,17 @@
                         suppressLiveRelay = true;
                         let handledLocally = false;
                         try {
-                          // Handle direct camera commands inside tool call too
-                          if (/(camera\s*off|camera\s*band|close\s*camera|कैमरा\s*बंद)/i.test(taskCmd)) {
+                          // Handle direct system/camera commands inside tool call too
+                          if (/^(stop|ruko|chup|quiet|silence|रुको|चुप)$/i.test(taskCmd.trim())) {
+                            interruptSpeechImmediately();
+                            handledLocally = true;
+                          } else if (/(sleep\s*kira|go\s*to\s*sleep|kira\s*sleep|so\s*jao|सो\s*जाओ)/i.test(taskCmd)) {
+                            setTimeout(() => setDormant(true), 1200);
+                            handledLocally = true;
+                          } else if (/(lock\s*kira|lock\s*system|system\s*lock|लॉक\s*करो)/i.test(taskCmd)) {
+                            lockSystem();
+                            handledLocally = true;
+                          } else if (/(camera\s*off|camera\s*band|close\s*camera|कैमरा\s*बंद)/i.test(taskCmd)) {
                             stopLiveCamera(false);
                             handledLocally = true;
                           } else if (/(front\s*camera|selfie\s*camera|फ्रंट\s*कैमरा)/i.test(taskCmd)) {
@@ -3263,7 +3280,7 @@
                           suppressLiveRelay = false;
                         }
                         if (!handledLocally) {
-                          executeAgentCommand(taskCmd);
+                          _origExecuteCmd(taskCmd, "", false);
                         }
                         responses.push({
                           id: fc.id,
@@ -3293,6 +3310,23 @@
                   return;
                 }
 
+                if (msg.serverContent && msg.serverContent.inputTranscription && msg.serverContent.inputTranscription.text) {
+                  const userHeard = msg.serverContent.inputTranscription.text.trim();
+                  if (userHeard) {
+                    document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(userHeard) + '</span>';
+                  }
+                }
+                if (msg.serverContent && msg.serverContent.outputTranscription && msg.serverContent.outputTranscription.text) {
+                  const kiraSaid = msg.serverContent.outputTranscription.text.trim();
+                  if (kiraSaid) {
+                    const box = document.getElementById("captionBox");
+                    const prev = box.getAttribute("data-live-out") || "";
+                    const next = (prev + " " + kiraSaid).replace(/\s+/g, " ").trim();
+                    box.setAttribute("data-live-out", next);
+                    box.textContent = ensureBossOpener(next);
+                  }
+                }
+
                 const turn = msg.serverContent && msg.serverContent.modelTurn;
                 if (turn && Array.isArray(turn.parts)) {
                   for (const p of turn.parts) {
@@ -3310,6 +3344,7 @@
                 }
 
                 if (msg.serverContent && msg.serverContent.turnComplete) {
+                  document.getElementById("captionBox").removeAttribute("data-live-out");
                   // Only reset speaking flag after queued audio actually finishes playing
                   const remainingMs = this.outCtx ? Math.max(0, (this.nextPlayTime - this.outCtx.currentTime) * 1000) : 0;
                   setTimeout(() => {
@@ -3332,16 +3367,19 @@
               reject(new Error("Live WS error"));
             };
 
-            ws.onclose = () => {
+            ws.onclose = (ev) => {
               const wasSetup = this.setupDone;
               this.connected = false;
               this.connecting = false;
               this.setupDone = false;
               this._stopMicStream();
               this.resumeBrowserSR();
+              if (ev && ev.code && ev.code !== 1000 && ev.code !== 1005) {
+                const reasonTxt = ev.reason ? (" (" + ev.reason + ")") : "";
+                showToast("Live WS [" + ev.code + "]" + reasonTxt);
+              }
               if (!isLocked && !isDormant && !agentOff) {
                 document.getElementById("statusText").textContent = "KIRA ONLINE";
-                // Auto-reconnect seamlessly if dropped mid-session
                 if (wasSetup && this.autoReconnect && this.isEnabled()) {
                   setTimeout(() => this.connect(), 1200);
                 }
@@ -3370,49 +3408,79 @@
         return true;
       },
 
-      _startMicStream() {
+      _sendPCMFrame(f32) {
+        if (!this.connected || !this.setupDone || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        if (isDormant || agentOff) return;
+        let samples = f32;
+        const inRate = (this.inCtx && this.inCtx.sampleRate) || 16000;
+        if (inRate !== 16000 && f32.length > 0) {
+          const ratio = inRate / 16000;
+          const outLen = Math.max(1, Math.floor(f32.length / ratio));
+          const down = new Float32Array(outLen);
+          for (let i = 0; i < outLen; i++) {
+            const idx = Math.min(f32.length - 1, Math.floor(i * ratio));
+            down[i] = f32[idx];
+          }
+          samples = down;
+        }
+        let sum = 0;
+        const i16 = new Int16Array(samples.length);
+        for (let i = 0; i < samples.length; i++) {
+          const s = Math.max(-1, Math.min(1, samples[i]));
+          sum += s * s;
+          i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        const rms = Math.sqrt(sum / f32.length);
+        if (rms > 0.025) {
+          voiceEnergy = Math.min(1, rms * 6);
+          lastUserVoiceAt = Date.now();
+          if (isSpeaking && rms > 0.065 && Date.now() > this.bargeCooldownUntil) {
+            this.bargeCooldownUntil = Date.now() + 900;
+            this.stopPlayback();
+            isSpeaking = false;
+            speakingSince = 0;
+            document.getElementById("statusText").textContent = "LISTENING BOSS...";
+          }
+        }
+        let bin = "";
+        const bytes = new Uint8Array(i16.buffer);
+        for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+        this.ws.send(JSON.stringify({
+          realtimeInput: {
+            mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: btoa(bin) }]
+          }
+        }));
+      },
+
+      async _startMicStream() {
         try {
           this.inCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+          if (this.inCtx.state === "suspended") await this.inCtx.resume();
           const source = this.inCtx.createMediaStreamSource(this.micStream);
-          // 1024 buffer (~64ms latency instead of 256ms) for instant voice response & barge-in
+
+          if (this.inCtx.audioWorklet && typeof Blob !== "undefined") {
+            try {
+              const workletCode = "class KPCM extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c);return true;}}registerProcessor('kpcm',KPCM);";
+              const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+              await this.inCtx.audioWorklet.addModule(blobUrl);
+              URL.revokeObjectURL(blobUrl);
+              const node = new AudioWorkletNode(this.inCtx, "kpcm");
+              node.port.onmessage = (ev) => this._sendPCMFrame(ev.data);
+              const muteGain = this.inCtx.createGain();
+              muteGain.gain.value = 0;
+              source.connect(node);
+              node.connect(muteGain);
+              muteGain.connect(this.inCtx.destination);
+              this.processor = node;
+              return;
+            } catch (we) {}
+          }
+
           const processor = this.inCtx.createScriptProcessor(1024, 1, 1);
           source.connect(processor);
           processor.connect(this.inCtx.destination);
           this.processor = processor;
-
-          processor.onaudioprocess = (e) => {
-            if (!this.connected || !this.setupDone || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-            if (isDormant || agentOff) return;
-            const f32 = e.inputBuffer.getChannelData(0);
-            let sum = 0;
-            const i16 = new Int16Array(f32.length);
-            for (let i = 0; i < f32.length; i++) {
-              const s = Math.max(-1, Math.min(1, f32[i]));
-              sum += s * s;
-              i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-            }
-            const rms = Math.sqrt(sum / f32.length);
-            if (rms > 0.025) {
-              voiceEnergy = Math.min(1, rms * 6);
-              lastUserVoiceAt = Date.now();
-              // Instant local barge-in when Boss speaks loudly while KIRA is talking
-              if (isSpeaking && rms > 0.065 && Date.now() > this.bargeCooldownUntil) {
-                this.bargeCooldownUntil = Date.now() + 900;
-                this.stopPlayback();
-                isSpeaking = false;
-                speakingSince = 0;
-                document.getElementById("statusText").textContent = "LISTENING BOSS...";
-              }
-            }
-            let bin = "";
-            const bytes = new Uint8Array(i16.buffer);
-            for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
-            this.ws.send(JSON.stringify({
-              realtimeInput: {
-                mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: btoa(bin) }]
-              }
-            }));
-          };
+          processor.onaudioprocess = (e) => this._sendPCMFrame(e.inputBuffer.getChannelData(0));
         } catch (e) {}
       },
 
@@ -3464,6 +3532,8 @@
           try { s.stop(); } catch (e) {}
         }
         if (this.outCtx) this.nextPlayTime = this.outCtx.currentTime;
+        isSpeaking = false;
+        speakingSince = 0;
       },
 
       disconnect() {
@@ -3490,14 +3560,7 @@
       if (typeof KiraLiveAudio !== "undefined") KiraLiveAudio.stopPlayback();
     };
 
-    const _origVerifyPass = verifySpokenPassword;
-    verifySpokenPassword = function (spokenText) {
-      const wasLocked = isLocked;
-      _origVerifyPass(spokenText);
-      if (wasLocked && !isLocked && KiraLiveAudio.isEnabled()) {
-        setTimeout(() => KiraLiveAudio.connect(), 1600);
-      }
-    };
+
 
     const _origSetDormant = setDormant;
     setDormant = function (sleep) {
@@ -3536,7 +3599,7 @@
     executeAgentCommand = async function (userMsg, directUrl, skipBackground) {
       const hasCamImg = Boolean(pendingImageBase64);
       const isBgTask = !skipBackground && !hasCamImg && shouldUseBackgroundAgent(userMsg, directUrl);
-      if (!isBgTask && !hasCamImg && !directUrl && KiraLiveAudio.connected) {
+      if (!isBgTask && !hasCamImg && !directUrl && KiraLiveAudio.connected && KiraLiveAudio.setupDone) {
         document.getElementById("captionBox").innerHTML = '<span class="user-echo">Arvind Boss: ' + escapeHtml(userMsg) + '</span>Live voice streaming...';
         if (KiraLiveAudio.sendTextTurn(userMsg)) return;
       }
