@@ -638,6 +638,8 @@ ${tasks || "None"}`;
 
   // NVIDIA NIM (OpenAI-compatible). Sabse tez engine — isliye sabse pehle.
   // Model list: pehla fail ho to agla apne aap try hota hai. NVIDIA_MODEL var se apna model set kar sakte hain.
+  const speedMode = prompt.length <= 120 && !imageBase64 && !targetUrl;
+
   const callNvidia = async () => {
     const key = env.NVIDIA_KEY || env.NVIDIA_API_KEY;
     if (!key) throw new Error("No NVIDIA");
@@ -687,7 +689,7 @@ ${tasks || "None"}`;
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + env.GROQ_KEY },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
+        model: speedMode ? "llama-3.1-8b-instant" : "llama-3.3-70b-versatile",
         messages: messages,
         temperature: 0.45,
         max_tokens: tokenCap
@@ -747,7 +749,7 @@ ${tasks || "None"}`;
   //  - chhota sawal  -> NVIDIA + Groq + Gemini (teeno race, 8s cap)
   //  - complex/plan  -> Gemini pehle, phir NVIDIA, Groq, OpenRouter
   //  - image/webpage -> Gemini + NVIDIA vision + baaki fallback
-  const speedMode = prompt.length <= 120 && !imageBase64 && !targetUrl;
+
   const NVIDIA_E = { n: "NVIDIA NIM", f: callNvidia };
   const GROQ_E = { n: "Groq Fast", f: callGroq };
   const GEMINI_E = { n: "Gemini 2.5", f: callGemini };
