@@ -654,6 +654,16 @@
         <label style="font-size:0.7rem;">MacroDroid Webhook URL:</label>
         <input id="hookUrlInput" type="url" placeholder="https://trigger.macrodroid.com/..." />
 
+        <label style="font-size:0.7rem;">⚡ Direct Gemini Live API Key (Optional — Worker skip karega):</label>
+        <input id="directGeminiKeyInput" type="password" placeholder="AIzaSy... (Google AI Studio key)" />
+
+        <label style="font-size:0.7rem;">🚀 Gemini Live Model:</label>
+        <select id="liveModelSelect">
+          <option value="models/gemini-2.5-flash-native-audio-preview-09-2025">Gemini 2.5 Native Audio (09-2025 — Fastest & Stable)</option>
+          <option value="models/gemini-3.8-live">Gemini 3.8 Live (Latest)</option>
+          <option value="models/gemini-2.5-flash-native-audio-preview-12-2025">Gemini 2.5 Native Audio (12-2025)</option>
+        </select>
+
         <label style="font-size:0.7rem;">Voice Output Engine:</label>
         <select id="voiceModeSelect">
           <option value="live">Gemini Live Human Voice (Real-Time WebSocket + Interruption)</option>
@@ -662,6 +672,7 @@
         </select>
 
         <button class="hud-btn" onclick="saveSystemSettings()">SAVE SYSTEM CONFIG</button>
+        <button class="hud-btn" style="background:transparent;" onclick="forceRefreshApp()">🔄 CLEAR CACHE & RELOAD (v14)</button>
       </div>
 
       <!-- TAB 7: JARVIS AGENT (GOOGLE + SCHEDULER + INBOX) -->
@@ -2948,6 +2959,8 @@
       document.getElementById("colabKeyInput").value = lsGet("kira_colab_key", "sk-my-secret-agent-key-123");
       document.getElementById("voicePassInput").value = lsGet("kira_voice_pass", "Arvind Boss");
       document.getElementById("hookUrlInput").value = lsGet("kira_hook", "");
+      document.getElementById("directGeminiKeyInput").value = lsGet("kira_direct_gemini_key", "");
+      document.getElementById("liveModelSelect").value = lsGet("kira_live_model", "models/gemini-2.5-flash-native-audio-preview-09-2025");
       document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "live");
       document.getElementById("agentApiInput").value = lsGet("kira_google_api", "");
       document.getElementById("agentKeyInput").value = lsGet("kira_agent_key", "");
@@ -3015,13 +3028,21 @@
       const cKey = document.getElementById("colabKeyInput").value.trim();
       const newPass = document.getElementById("voicePassInput").value.trim();
       const vMode = document.getElementById("voiceModeSelect").value;
+      const directGKey = document.getElementById("directGeminiKeyInput").value.trim();
+      const liveMod = document.getElementById("liveModelSelect").value;
       const oldPass = getVoicePassword();
 
       lsSet("kira_colab_url", cUrl);
       if (cKey) lsSet("kira_colab_key", cKey);
       if (newPass) lsSet("kira_voice_pass", newPass);
       lsSet("kira_hook", document.getElementById("hookUrlInput").value.trim());
+      lsSet("kira_direct_gemini_key", directGKey);
+      lsSet("kira_live_model", liveMod);
       lsSet("kira_voice_mode", vMode);
+      if (typeof KiraLiveAudio !== "undefined") {
+        KiraLiveAudio.disconnect();
+        if (vMode === "live") setTimeout(() => KiraLiveAudio.connect(), 350);
+      }
 
       // FIX: password badla to system dobara lock hota hai
       if (newPass && newPass.toLowerCase().trim() !== oldPass) {
@@ -3030,6 +3051,20 @@
         return;
       }
       showToast("System Config Saved");
+    }
+
+    async function forceRefreshApp() {
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map(k => caches.delete(k)));
+        }
+        if ("serviceWorker" in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(r => r.unregister()));
+        }
+      } catch (e) {}
+      location.reload(true);
     }
 
     function copyLatestCode() {
@@ -3094,10 +3129,25 @@
         this.autoReconnect = true;
 
         try {
-          const data = await agentFetch("/live-token");
+          const directKey = String(lsGet("kira_direct_gemini_key", "") || "").trim();
+          const chosenModel = String(lsGet("kira_live_model", "models/gemini-2.5-flash-native-audio-preview-09-2025") || "").trim();
+          let data = null;
+          if (directKey) {
+            data = {
+              enabled: true,
+              wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(directKey),
+              model: chosenModel,
+              voice: "Aoede"
+            };
+          } else {
+            data = await agentFetch("/live-token");
+            if (data && data.enabled && chosenModel) data.model = chosenModel;
+          }
           if (!data || !data.enabled || !data.wsUrl) {
             this.connecting = false;
-            showToast(data && data.reason ? data.reason : "Live Voice unavailable");
+            const reason = data && data.reason ? data.reason : "Live Voice unavailable";
+            document.getElementById("voiceEngineDiag").textContent = "Fallback Mode (" + reason + ")";
+            showToast(reason);
             return false;
           }
 
