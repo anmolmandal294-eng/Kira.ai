@@ -1,9 +1,10 @@
 {
+  "id": "/Kira.ai/",
   "name": "KIRA — Neural OS",
   "short_name": "KIRA",
   "description": "KIRA voice HUD: calendar, schedule, calls, alarms.",
-  "start_url": "./index.html",
-  "scope": "./",
+  "start_url": "/Kira.ai/index.html",
+  "scope": "/Kira.ai/",
   "display": "fullscreen",
   "orientation": "portrait",
   "background_color": "#030407",
