@@ -201,7 +201,7 @@ async function getAccessToken(env) {
       if (c && c.token && c.exp > Date.now()) return c.token;
     } catch (e) {}
   }
-  const refresh = await env.KIRA_KV.get("google_refresh");
+  const refresh = env.KIRA_KV ? await env.KIRA_KV.get("google_refresh") : null;
   if (!refresh) return null;
 
   const body = new URLSearchParams({
@@ -472,7 +472,7 @@ async function runDueJobs(env) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(action),
-          signal: AbortSignal.timeout(8000)
+          signal: AbortSignal.timeout(15000)
         });
       } catch (e) {}
     }
@@ -540,7 +540,7 @@ async function handleBrain(request, env) {
     try {
       const r = await fetch(targetUrl, {
         headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(9000)
+        signal: AbortSignal.timeout(16000)
       });
       siteContext = "\n\n[Live Webpage (" + targetUrl + ")]:\n" + (await r.text()).slice(0, 30000);
     } catch (e) {
@@ -640,7 +640,7 @@ ${tasks || "None"}`;
     const models = (custom ? [custom] : []).concat(
       imageBase64
         ? ["meta/llama-3.2-11b-vision-instruct", "meta/llama-3.3-70b-instruct"]
-        : ["nvidia/nemotron-3.5-bolt-e4b", "meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-v4.1-flash"]
+        : ["meta/llama-3.3-70b-instruct", "meta/llama-3.1-70b-instruct"]
     );
 
     let lastErr = "NVIDIA fail";
@@ -657,7 +657,7 @@ ${tasks || "None"}`;
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: "Bearer " + key, Accept: "application/json" },
           body: JSON.stringify({ model: model, messages: outMsgs, temperature: 0.45, max_tokens: tokenCap, stream: false }),
-          signal: AbortSignal.timeout(9000)
+          signal: AbortSignal.timeout(16000)
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -687,7 +687,7 @@ ${tasks || "None"}`;
         temperature: 0.45,
         max_tokens: tokenCap
       }),
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(15000)
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d.error && d.error.message) || "Groq Err");
@@ -710,7 +710,7 @@ ${tasks || "None"}`;
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ contents: contentsPayload }),
-        signal: AbortSignal.timeout(9000)
+        signal: AbortSignal.timeout(16000)
       }
     );
     const d = await r.json().catch(() => ({}));
@@ -781,7 +781,7 @@ ${tasks || "None"}`;
       if (r.ok) resolve(r);
       else if (done === attempts.length) resolve(null);
     }));
-    setTimeout(() => resolve(null), speedMode ? 8000 : 13000);
+    setTimeout(() => resolve(null), speedMode ? 15000 : 20000);
   });
 
   if (winner && winner.ok) return json({ reply: winner.reply, engine: winner.name });
@@ -789,7 +789,7 @@ ${tasks || "None"}`;
   try {
     await env.KIRA_KV.put("last_ai_error", JSON.stringify({ at: Date.now(), errors: engineErrors }));
   } catch (e) {}
-  return json({ error: "Yes Boss, saare AI engines abhi busy hain.", engines: engineErrors }, 500);
+  return json({ reply: "Yes Boss, abhi AI engines par load zyada hai (" + (engineErrors[0] || "API key check karein") + "). Ek second baad phir boliye.", engine: "FALLBACK" }, 200);
 }
 
 /* ============================================================
@@ -938,7 +938,7 @@ async function runAgentJob(env, id, body) {
       try {
         const r = await fetch(targetUrl, {
           headers: { "User-Agent": "Mozilla/5.0" },
-          signal: AbortSignal.timeout(9000)
+          signal: AbortSignal.timeout(16000)
         });
         prompt += "\n\n[Live Webpage " + targetUrl + "]\n" + (await r.text()).slice(0, 30000);
       } catch (e) {
@@ -992,38 +992,8 @@ async function handleAgentStatus(url, env) {
 
 // Gemini Live: phone seedha Google se judta hai (Cloudflare 30s limit se bachne ke liye).
 async function handleLiveToken(env) {
-  const key = env.GEMINI_KEY || env.GOOGLE_AI_KEY || "";
-  if (!key) return json({ enabled: false, reason: "GEMINI_KEY secret set nahi hai" });
-  try {
-    const r = await fetch("https://generativelanguage.googleapis.com/v1alpha/auth_tokens?key=" + encodeURIComponent(key), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        uses: 1,
-        expireTime: new Date(Date.now() + 30 * 60000).toISOString(),
-        newLiveConnectConstraints: {
-          model: "models/gemini-2.5-flash-native-audio-preview-12-2025",
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } }
-          }
-        }
-      }),
-      signal: AbortSignal.timeout(8000)
-    });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok && d.name) {
-      return json({
-        enabled: true,
-        token: d.name,
-        wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?access_token=" + encodeURIComponent(d.name),
-        model: "models/gemini-2.5-flash-native-audio-preview-12-2025",
-        voice: "Aoede",
-        expiresAt: d.expireTime || null
-      });
-    }
-  } catch (e) {}
-
+  const key = (env.GEMINI_KEY || env.GOOGLE_AI_KEY || "").trim();
+  if (!key) return json({ enabled: false, reason: "GEMINI_KEY secret Cloudflare mein set nahi hai" });
   return json({
     enabled: true,
     wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(key),
@@ -1043,7 +1013,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
-      return json({ status: "KIRA Tactical HUD Online", service: "kira-final", google: !!(await env.KIRA_KV.get("google_refresh")) });
+      return json({ status: "KIRA Tactical HUD Online", service: "kira-final", google: env.KIRA_KV ? !!(await env.KIRA_KV.get("google_refresh")) : false });
     }
 
     if (url.pathname === "/connect") return handleConnect(url, env);
@@ -1052,7 +1022,7 @@ export default {
     if (!authOK(request, url, env)) return json({ error: "unauthorized" }, 401);
 
     if (url.pathname === "/status") {
-      const refresh = await env.KIRA_KV.get("google_refresh");
+      const refresh = env.KIRA_KV ? await env.KIRA_KV.get("google_refresh") : null;
       let lastAIError = null;
       try {
         const raw = await env.KIRA_KV.get("last_ai_error");
