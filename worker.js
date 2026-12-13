@@ -627,7 +627,7 @@ ${tasks || "None"}`;
         model: "llama-3.3-70b-versatile",
         messages: messages,
         temperature: 0.45,
-        max_tokens: 550
+        max_tokens: 350
       }),
       signal: AbortSignal.timeout(8000)
     });
@@ -685,15 +685,31 @@ ${tasks || "None"}`;
     ? [{ n: "Gemini 2.5", f: callGemini }, { n: "Groq Fast", f: callGroq }, { n: "OpenRouter", f: callOpenRouter }]
     : [{ n: "Groq Fast", f: callGroq }, { n: "Gemini 2.5", f: callGemini }, { n: "OpenRouter", f: callOpenRouter }];
 
+  // SPEED FIX: saare engines ek saath chalte hain, jo pehle jawab de wahi jeeta.
+  // Pehle ek-ek karke try hota tha (8+9+12=29s tak). Ab sabse tez engine hi reply deta hai.
   const engineErrors = [];
-  for (const engine of pipeline) {
-    try {
-      const reply = await engine.f();
-      return json({ reply: reply, engine: engine.n });
-    } catch (e) {
-      engineErrors.push(engine.n + ": " + ((e && e.message) || "fail"));
-    }
-  }
+  const attempts = pipeline.map(engine =>
+    Promise.resolve()
+      .then(engine.f)
+      .then(reply => ({ ok: true, reply: reply, name: engine.n }))
+      .catch(e => {
+        engineErrors.push(engine.n + ": " + ((e && e.message) || "fail"));
+        return { ok: false };
+      })
+  );
+
+  const winner = await new Promise(resolve => {
+    let done = 0;
+    attempts.forEach(p => p.then(r => {
+      done++;
+      if (r.ok) resolve(r);
+      else if (done === attempts.length) resolve(null);
+    }));
+    setTimeout(() => resolve(null), 13000);
+  });
+
+  if (winner && winner.ok) return json({ reply: winner.reply, engine: winner.name });
+
   try {
     await env.KIRA_KV.put("last_ai_error", JSON.stringify({ at: Date.now(), errors: engineErrors }));
   } catch (e) {}
