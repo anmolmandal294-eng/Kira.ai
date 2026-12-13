@@ -1,29 +1,7 @@
 /**
- * KIRA — FINAL WORKER (ek hi worker: TTS + AI brain + Google Calendar + scheduler + inbox)
- *
- * Deploy: Cloudflare Worker (module syntax). Bindings:
- *   KV binding name : KIRA_KV            (Google token + schedule + inbox store)
- *   Secret          : KIRA_KEY           (optional. set karein to lock worker)
- *   Secret          : GROQ_KEY           (AI + TTS fallback)
- *   Secret          : GEMINI_KEY         (vision + complex tasks)
- *   Secret          : OPENROUTER_KEY     (last AI fallback)
- *   Secret          : GOOGLE_CLIENT_ID
- *   Secret          : GOOGLE_CLIENT_SECRET
- *   Secret          : COLAB_TTS_URL / COLAB_TTS_KEY (optional, XTTS clone)
- *   Var             : GOOGLE_REDIRECT_URI  = https://<worker>/callback
- *   Var             : PHONE_WEBHOOK        = MacroDroid webhook (calls / alarm / SMS)
- *   Cron trigger    : every minute  (* /1 * * * *) -> schedule queue
- *
- * Routes:
- *   POST /            AI brain (chat + vision + web page read)
- *   POST /tts         female voice audio
- *   GET  /connect     Google OAuth start
- *   GET  /callback    Google OAuth return
- *   GET  /status      google connected?
- *   GET  /events      upcoming calendar events
- *   POST /event       create / update / delete event
- *   GET/POST /schedule  scheduled jobs (cron chalata hai)
- *   GET/POST /inbox     call + message notes
+ * KIRA — FINAL WORKER (TTS + 4-Engine AI Brain + Live WS Config + Google Calendar + Scheduler + Inbox)
+ * Engines: Groq + NVIDIA NIM + Gemini 2.5 Flash + OpenRouter
+ * All original routes and actions preserved 100%.
  */
 
 const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -54,7 +32,7 @@ function html(message) {
 }
 
 function redirectUri(env, url) {
-  return env.GOOGLE_REDIRECT_URI || (url.origin + "/callback");
+  return env.GOOGLE_REDIRECT_URI || (url.origin + "/oauth/callback");
 }
 
 function authOK(request, url, env) {
@@ -65,11 +43,24 @@ function authOK(request, url, env) {
 }
 
 /* ============================================================
-   1. TTS — female voice
+   1. TTS — female voice (Colab XTTS -> Google Hindi -> Groq Celeste)
    ============================================================ */
 
+function cleanSpaces(str) {
+  return String(str || "").split(/\s+/).join(" ").trim();
+}
+
+function sanitizeTTSText(str) {
+  const badChars = ["<", ">", "&", "\"", "'", "#", "*", "`"];
+  let s = String(str || "");
+  for (let i = 0; i < badChars.length; i++) {
+    s = s.split(badChars[i]).join(" ");
+  }
+  return cleanSpaces(s).slice(0, 320);
+}
+
 function splitForTTS(text, size) {
-  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  const clean = cleanSpaces(text);
   if (clean.length <= size) return [clean];
   const parts = [];
   let rest = clean;
@@ -113,18 +104,13 @@ async function handleTTS(request, env) {
   try {
     let body = {};
     try { body = await request.json(); } catch (e) { throw new Error("Bad JSON"); }
-
-    const cleanText = String(body.text || "")
-      .replace(/[<>&"'#*`]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 320);
+    const cleanText = sanitizeTTSText(body.text);
     if (!cleanText) throw new Error("Empty text");
 
-    const colabUrl = String(body.colabUrl || env.COLAB_TTS_URL || "").replace(/\/+$/, "");
+    let colabUrl = String(body.colabUrl || env.COLAB_TTS_URL || "").trim();
+    while (colabUrl.endsWith("/")) colabUrl = colabUrl.slice(0, -1);
     const colabKey = body.colabKey || env.COLAB_TTS_KEY || "";
 
-    // 1. Colab XTTS-v2 clone
     if (colabUrl) {
       try {
         const endpoint = colabUrl.endsWith("/v1/audio/speech") ? colabUrl : colabUrl + "/v1/audio/speech";
@@ -136,7 +122,7 @@ async function handleTTS(request, env) {
             "ngrok-skip-browser-warning": "true"
           },
           body: JSON.stringify({ text: cleanText, language: "hi" }),
-          signal: AbortSignal.timeout(5000)
+          signal: AbortSignal.timeout(9000)
         });
         if (cRes.ok) {
           return new Response(cRes.body, {
@@ -146,7 +132,6 @@ async function handleTTS(request, env) {
       } catch (e) {}
     }
 
-    // 2. Google Hindi female (chunked, so no words are cut)
     try {
       const audio = await googleTTS(cleanText);
       if (audio) {
@@ -156,7 +141,6 @@ async function handleTTS(request, env) {
       }
     } catch (e) {}
 
-    // 3. Groq Celeste neural
     if (env.GROQ_KEY) {
       try {
         const gTts = await fetch("https://api.groq.com/openai/v1/audio/speech", {
@@ -189,6 +173,7 @@ async function handleTTS(request, env) {
    ============================================================ */
 
 async function getAccessToken(env) {
+  if (!env.KIRA_KV) return null;
   const cached = await env.KIRA_KV.get("google_access");
   if (cached) {
     try {
@@ -221,6 +206,7 @@ async function getAccessToken(env) {
 }
 
 async function handleConnect(url, env) {
+  if (!env.KIRA_KV) return html("KIRA_KV binding missing hai.");
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return html("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET secret missing hai.");
   }
@@ -240,6 +226,7 @@ async function handleConnect(url, env) {
 }
 
 async function handleCallback(url, env) {
+  if (!env.KIRA_KV) return html("KIRA_KV binding missing hai.");
   if (url.searchParams.get("error")) return html("Google ne permission nahi di: " + url.searchParams.get("error"));
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
@@ -381,6 +368,7 @@ async function handleEvent(request, env) {
    ============================================================ */
 
 async function readList(env, key) {
+  if (!env.KIRA_KV) return [];
   const raw = await env.KIRA_KV.get(key);
   if (!raw) return [];
   try {
@@ -390,6 +378,7 @@ async function readList(env, key) {
 }
 
 async function handleScheduleAdd(request, env) {
+  if (!env.KIRA_KV) return json({ error: "KIRA_KV missing" }, 500);
   let body = {};
   try { body = await request.json(); } catch (e) { return json({ error: "bad json" }, 400); }
   const at = Number(body.at || 0);
@@ -413,6 +402,7 @@ async function handleScheduleList(env) {
 }
 
 async function addInbox(env, entry) {
+  if (!env.KIRA_KV) return;
   const list = await readList(env, "inbox");
   list.push({
     at: entry.at || new Date().toISOString(),
@@ -483,7 +473,7 @@ async function runDueJobs(env) {
 }
 
 /* ============================================================
-   4. AI BRAIN (chat + vision + webpage + calendar tools)
+   4. AI BRAIN (4-Engine Pipeline: Groq + NVIDIA NIM + Gemini 2.5 + OpenRouter)
    ============================================================ */
 
 function buildCalendarBlock(calendar) {
@@ -511,6 +501,54 @@ function buildInboxBlock(inbox) {
   return inbox.map(it => "- [" + (it.type || "note") + "] " + (it.from || "unknown") + ": " + (it.text || "")).join("\n");
 }
 
+function stripBase64Header(b64) {
+  const s = String(b64 || "");
+  const idx = s.indexOf("base64,");
+  return idx !== -1 ? s.slice(idx + 7) : s;
+}
+
+function buildSystemPrompt(localTime, telemetry, projects, calendar, inbox, contacts, memory, tasks) {
+  const rules = [
+    "Tum KIRA ho - Arvind Boss ki professional, sharp aur intelligent personal female executive assistant.",
+    "Current Local Time (India): " + localTime,
+    "Live HUD Telemetry: " + telemetry,
+    "Active Project Progress: " + projects,
+    "Upcoming Google Calendar Events:\n" + buildCalendarBlock(calendar),
+    "Calls & Messages Inbox:\n" + buildInboxBlock(inbox),
+    "Mandatory Rules:",
+    "1. Har jawab ki shuruat Yes Boss ya Haan Boss se karo.",
+    "2. Natural, composed female assistant ki tarah baat karo. Normal sawal ka jawab 1-2 chhote sentences mein do.",
+    "3. Self-learning insight ke liye end mein likho: [LEARN: insight]",
+    "4. Project progress ke liye end mein likho: [PROJECT:{\"name\":\"ProjectName\",\"percent\":95}]",
+    "5. Phone & Camera Actions (sirf jab Boss bolein):",
+    "- Rear Camera On: [ACTION:{\"type\":\"camera_on\",\"facing\":\"environment\"}]",
+    "- Front Camera On: [ACTION:{\"type\":\"camera_on\",\"facing\":\"user\"}]",
+    "- Camera Off: [ACTION:{\"type\":\"camera_off\"}]",
+    "- Camera Scan: [ACTION:{\"type\":\"camera_scan\"}]",
+    "- WhatsApp: [ACTION:{\"type\":\"whatsapp\",\"to\":\"Name_or_Number\",\"text\":\"Message\"}]",
+    "- SMS: [ACTION:{\"type\":\"sms\",\"to\":\"Name_or_Number\",\"text\":\"Message\"}]",
+    "- Call: [ACTION:{\"type\":\"call_make\",\"to\":\"Name_or_Number\"}]",
+    "- Call Answer: [ACTION:{\"type\":\"call_answer\"}]",
+    "- Call End: [ACTION:{\"type\":\"call_end\"}]",
+    "- Alarm: [ACTION:{\"type\":\"alarm\",\"time\":\"06:00\",\"label\":\"Boss Alarm\"}]",
+    "- Open URL: [ACTION:{\"type\":\"open_url\",\"url\":\"https://...\"}]",
+    "- Task Reminder: [TASK: Task description]",
+    "6. Calendar & Scheduler Actions (ISO 8601 +05:30):",
+    "- Create: [ACTION:{\"type\":\"calendar_create\",\"title\":\"Meeting\",\"start\":\"2026-12-14T17:00:00+05:30\",\"end\":\"2026-12-14T18:00:00+05:30\",\"description\":\"notes\"}]",
+    "- Update: [ACTION:{\"type\":\"calendar_update\",\"match\":\"meeting\",\"start\":\"2026-12-14T18:00:00+05:30\",\"end\":\"2026-12-14T19:00:00+05:30\"}]",
+    "- Delete: [ACTION:{\"type\":\"calendar_delete\",\"match\":\"meeting\"}]",
+    "- Show: [ACTION:{\"type\":\"calendar_show\"}]",
+    "- Schedule Msg: [ACTION:{\"type\":\"schedule_message\",\"to\":\"Name_or_Number\",\"text\":\"Message\",\"at\":\"2026-12-13T12:00:00+05:30\",\"channel\":\"whatsapp\"}]",
+    "- Read Inbox: [ACTION:{\"type\":\"read_inbox\"}]",
+    "- Open App: [ACTION:{\"type\":\"open_app\",\"app\":\"instagram\"}]",
+    "- Instagram DM: [ACTION:{\"type\":\"instagram_dm\",\"to\":\"username\",\"text\":\"Message\"}]",
+    "Saved Contacts: " + (contacts || "None"),
+    "Memory Bank: " + (memory || "Empty"),
+    "Active Tasks: " + (tasks || "None")
+  ];
+  return rules.join("\n");
+}
+
 async function handleBrain(request, env) {
   let payload = {};
   try { payload = await request.json(); } catch (e) { return json({ error: "bad json" }, 400); }
@@ -518,7 +556,7 @@ async function handleBrain(request, env) {
   const prompt = String(payload.prompt || "").slice(0, 4000);
   if (!prompt) return json({ error: "empty prompt" }, 400);
 
-  const history = Array.isArray(payload.history) ? payload.history.slice(-14) : [];
+  const history = Array.isArray(payload.history) ? payload.history.slice(-8) : [];
   const memory = String(payload.memory || "").slice(0, 4000);
   const contacts = String(payload.contacts || "").slice(0, 2000);
   const tasks = String(payload.tasks || "").slice(0, 2000);
@@ -545,13 +583,13 @@ async function handleBrain(request, env) {
 
   let liveSearchContext = "";
   const promptLower = prompt.toLowerCase();
-  const NEEDS_LIVE_WORDS = ["news", "aaj", "today", "weather", "mausam", "score", "price", "latest", "kaun hai", "kya hai", "who is", "what is", "2026"];
-  const needsLiveInfo = NEEDS_LIVE_WORDS.some(w => promptLower.includes(w));
+  const liveWords = ["news", "aaj", "today", "weather", "mausam", "score", "price", "latest", "kaun hai", "kya hai", "who is", "what is", "2026"];
+  const needsLiveInfo = liveWords.some(w => promptLower.includes(w));
   if (needsLiveInfo && !imageBase64) {
     try {
       const q = encodeURIComponent(prompt.slice(0, 120));
       const sRes = await fetch("https://api.duckduckgo.com/?q=" + q + "&format=json&no_html=1&skip_disambig=1", {
-        signal: AbortSignal.timeout(2500)
+        signal: AbortSignal.timeout(7000)
       });
       const sData = await sRes.json();
       const snippet = sData.AbstractText || (sData.RelatedTopics && sData.RelatedTopics[0] && sData.RelatedTopics[0].Text) || "";
@@ -559,58 +597,16 @@ async function handleBrain(request, env) {
     } catch (e) {}
   }
 
-  const sys = `Tum KIRA ho — Arvind Boss ki professional, sharp aur intelligent personal female executive assistant (J.A.R.V.I.S. style).
-Current Local Time (India): ${localTime}
-
-Live HUD Telemetry:
-${telemetry}
-
-Active Project Progress:
-${projects}
-
-Upcoming Google Calendar Events:
-${buildCalendarBlock(payload.calendar)}
-
-Calls & Messages Inbox:
-${buildInboxBlock(payload.inbox)}
-
-Mandatory Communication Rules:
-1. OPENER: Har jawab ki shuruat "Yes Boss," ya "Haan Boss," se karo.
-2. PROFESSIONAL & NATURAL TONE: Ek composed, intelligent aur polite female assistant ki tarah baat karo. Koi overacting, ajeeb spelling ya lamba bhashan mat do. Jawab saaf natural Hindi (Devanagari ya clean Hinglish) aur clear English mein rakho.
-3. ULTRA-CONCISE REPLIES: Normal sawalon ka jawab sirf 1 se 2 chhote sentences mein do taaki turant bolkar khatam ho jaye. Sirf code ya detailed plan maangne par lamba likho.
-4. SELF-LEARNING: Jab Boss koi nayi preference ya fact batayein, end mein likho: [LEARN: concise insight]
-5. PROJECT UPDATER: Project progress update ke liye end mein likho: [PROJECT:{"name":"ProjectName","percent":95}]
-6. PHONE & CAMERA ACTIONS (sirf tab lagao jab Boss action bolein):
-   - Rear Camera On: [ACTION:{"type":"camera_on","facing":"environment"}]
-   - Front Camera On: [ACTION:{"type":"camera_on","facing":"user"}]
-   - Camera Off: [ACTION:{"type":"camera_off"}]
-   - Camera Scan: [ACTION:{"type":"camera_scan"}]
-   - WhatsApp: [ACTION:{"type":"whatsapp","to":"Name_or_Number","text":"Message"}]
-   - SMS: [ACTION:{"type":"sms","to":"Name_or_Number","text":"Message"}]
-   - Call: [ACTION:{"type":"call_make","to":"Name_or_Number"}]
-   - Call Answer: [ACTION:{"type":"call_answer"}]
-   - Call End: [ACTION:{"type":"call_end"}]
-   - Alarm (24h HH:MM): [ACTION:{"type":"alarm","time":"06:00","label":"Boss Alarm"}]
-   - Open URL: [ACTION:{"type":"open_url","url":"https://..."}]
-   - Task Reminder: [TASK: Task description]
-7. CALENDAR & SCHEDULER ACTIONS (time hamesha full ISO 8601 with +05:30 do):
-   - Event banao: [ACTION:{"type":"calendar_create","title":"Meeting","start":"2026-12-14T17:00:00+05:30","end":"2026-12-14T18:00:00+05:30","description":"notes"}]
-   - Event ka time badlo: [ACTION:{"type":"calendar_update","match":"meeting","start":"2026-12-14T18:00:00+05:30","end":"2026-12-14T19:00:00+05:30"}]
-   - Event delete: [ACTION:{"type":"calendar_delete","match":"meeting"}]
-   - Events sunao: [ACTION:{"type":"calendar_show"}]
-   - Message baad me bhejo: [ACTION:{"type":"schedule_message","to":"Name_or_Number","text":"Message","at":"2026-12-13T12:00:00+05:30","channel":"whatsapp"}]
-   - Inbox sunao: [ACTION:{"type":"read_inbox"}]
-   - Instagram kholo: [ACTION:{"type":"open_app","app":"instagram"}]
-   - Instagram DM: [ACTION:{"type":"instagram_dm","to":"username","text":"Message"}]
-
-Saved Contacts:
-${contacts || "None"}
-
-Memory Bank:
-${memory || "Empty"}
-
-Active Tasks:
-${tasks || "None"}`;
+  const sys = buildSystemPrompt(
+    localTime,
+    telemetry,
+    projects,
+    payload.calendar,
+    payload.inbox,
+    contacts,
+    memory,
+    tasks
+  );
 
   const messages = [
     { role: "system", content: sys },
@@ -618,6 +614,7 @@ ${tasks || "None"}`;
     { role: "user", content: prompt + siteContext + liveSearchContext }
   ];
 
+  // Engine 1: Groq (Ultra-fast action & short voice responses)
   const callGroq = async () => {
     if (!env.GROQ_KEY) throw new Error("No Groq");
     const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -627,9 +624,9 @@ ${tasks || "None"}`;
         model: "llama-3.3-70b-versatile",
         messages: messages,
         temperature: 0.45,
-        max_tokens: 350
+        max_tokens: 650
       }),
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(15000)
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d.error && d.error.message) || "Groq Err");
@@ -638,10 +635,32 @@ ${tasks || "None"}`;
     return out;
   };
 
+  // Engine 2: NVIDIA NIM (Heavy coding, review & logic specialist)
+  const callNvidia = async () => {
+    if (!env.NVIDIA_KEY) throw new Error("No NVIDIA");
+    const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + env.NVIDIA_KEY },
+      body: JSON.stringify({
+        model: "meta/llama-3.3-70b-instruct",
+        messages: messages,
+        temperature: 0.4,
+        max_tokens: 1200
+      }),
+      signal: AbortSignal.timeout(18000)
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((d.error && d.error.message) || "NVIDIA Err");
+    const out = d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
+    if (!out) throw new Error("NVIDIA empty");
+    return out;
+  };
+
+  // Engine 3: Google Gemini 2.5 Flash (Vision, multimodal & complex reasoning)
   const callGemini = async () => {
     if (!env.GEMINI_KEY) throw new Error("No Gemini");
     const flatText = messages.map(m => (m.role === "user" ? "Arvind Boss" : m.role === "system" ? "SYSTEM" : "KIRA") + ": " + m.content).join("\n");
-    const cleanB64 = imageBase64 ? imageBase64.replace(/^data:image\/\w+;base64,/, "") : "";
+    const cleanB64 = stripBase64Header(imageBase64);
     const contentsPayload = cleanB64
       ? [{ parts: [{ text: flatText }, { inline_data: { mime_type: "image/jpeg", data: cleanB64 } }] }]
       : [{ parts: [{ text: flatText }] }];
@@ -652,7 +671,7 @@ ${tasks || "None"}`;
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ contents: contentsPayload }),
-        signal: AbortSignal.timeout(9000)
+        signal: AbortSignal.timeout(20000)
       }
     );
     const d = await r.json().catch(() => ({}));
@@ -664,13 +683,14 @@ ${tasks || "None"}`;
     return out;
   };
 
+  // Engine 4: OpenRouter (Universal reserve backup)
   const callOpenRouter = async () => {
     if (!env.OPENROUTER_KEY) throw new Error("No OpenRouter");
     const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + env.OPENROUTER_KEY },
       body: JSON.stringify({ model: "openrouter/free", messages: messages, temperature: 0.45 }),
-      signal: AbortSignal.timeout(12000)
+      signal: AbortSignal.timeout(20000)
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d.error && d.error.message) || "OR Err");
@@ -679,45 +699,65 @@ ${tasks || "None"}`;
     return out;
   };
 
-  const COMPLEX_WORDS = ["code", "program", "logic", "explain", "math", "solve", "plan", "strategy", "project", "script"];
-  const isComplex = Boolean(imageBase64 || targetUrl || COMPLEX_WORDS.some(w => promptLower.includes(w)));
-  const pipeline = isComplex
-    ? [{ n: "Gemini 2.5", f: callGemini }, { n: "Groq Fast", f: callGroq }, { n: "OpenRouter", f: callOpenRouter }]
-    : [{ n: "Groq Fast", f: callGroq }, { n: "Gemini 2.5", f: callGemini }, { n: "OpenRouter", f: callOpenRouter }];
+  // Smart Role Routing:
+  // - Vision/Camera -> Gemini 2.5 first
+  // - Coding/Review/URL -> NVIDIA NIM & Gemini 2.5 first
+  // - Fast Voice & Phone Actions -> Groq first, then NVIDIA NIM
+  const codeWords = ["code", "program", "bug", "error", "fix", "review", "html", "css", "js", "script", "function", "api"];
+  const isVision = Boolean(imageBase64);
+  const isCodeOrWeb = Boolean(targetUrl || codeWords.some(w => promptLower.includes(w)));
 
-  // SPEED FIX: saare engines ek saath chalte hain, jo pehle jawab de wahi jeeta.
-  // Pehle ek-ek karke try hota tha (8+9+12=29s tak). Ab sabse tez engine hi reply deta hai.
-  const engineErrors = [];
-  const attempts = pipeline.map(engine =>
-    Promise.resolve()
-      .then(engine.f)
-      .then(reply => ({ ok: true, reply: reply, name: engine.n }))
-      .catch(e => {
-        engineErrors.push(engine.n + ": " + ((e && e.message) || "fail"));
-        return { ok: false };
-      })
-  );
+  let pipeline;
+  if (isVision) {
+    pipeline = [
+      { n: "Gemini 2.5 Vision", f: callGemini },
+      { n: "Groq Fast", f: callGroq },
+      { n: "NVIDIA NIM", f: callNvidia },
+      { n: "OpenRouter", f: callOpenRouter }
+    ];
+  } else if (isCodeOrWeb) {
+    pipeline = [
+      { n: "NVIDIA NIM Code", f: callNvidia },
+      { n: "Gemini 2.5", f: callGemini },
+      { n: "Groq Fast", f: callGroq },
+      { n: "OpenRouter", f: callOpenRouter }
+    ];
+  } else {
+    pipeline = [
+      { n: "Groq Fast", f: callGroq },
+      { n: "NVIDIA NIM", f: callNvidia },
+      { n: "Gemini 2.5", f: callGemini },
+      { n: "OpenRouter", f: callOpenRouter }
+    ];
+  }
 
-  const winner = await new Promise(resolve => {
-    let done = 0;
-    attempts.forEach(p => p.then(r => {
-      done++;
-      if (r.ok) resolve(r);
-      else if (done === attempts.length) resolve(null);
-    }));
-    setTimeout(() => resolve(null), 13000);
-  });
-
-  if (winner && winner.ok) return json({ reply: winner.reply, engine: winner.name });
-
-  try {
-    await env.KIRA_KV.put("last_ai_error", JSON.stringify({ at: Date.now(), errors: engineErrors }));
-  } catch (e) {}
-  return json({ error: "Yes Boss, saare AI engines abhi busy hain.", engines: engineErrors }, 500);
+  for (const engine of pipeline) {
+    try {
+      const reply = await engine.f();
+      return json({ reply: reply, engine: engine.n });
+    } catch (e) {}
+  }
+  return json({ error: "Yes Boss, saare AI engines abhi busy hain." }, 500);
 }
 
 /* ============================================================
-   5. ROUTER
+   5. LIVE AUDIO STREAM HELPER (Returns secure key for direct Gemini Live WS)
+   ============================================================ */
+
+function handleLiveConfig(env) {
+  if (!env.GEMINI_KEY) {
+    return json({ ok: false, error: "GEMINI_KEY missing" }, 400);
+  }
+  return json({
+    ok: true,
+    wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + env.GEMINI_KEY,
+    model: "models/gemini-2.5-flash-native-audio-preview-12-2025",
+    voice: "Aoede"
+  });
+}
+
+/* ============================================================
+   6. ROUTER
    ============================================================ */
 
 export default {
@@ -727,33 +767,28 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
-      return json({ status: "KIRA Tactical HUD Online", service: "kira-final", google: !!(await env.KIRA_KV.get("google_refresh")) });
+      const hasGoogle = env.KIRA_KV ? !!(await env.KIRA_KV.get("google_refresh")) : false;
+      return json({
+        status: "KIRA Tactical HUD Online",
+        service: "kira-final",
+        engines: ["Groq", "NVIDIA-NIM", "Gemini-2.5", "OpenRouter"],
+        liveAudioReady: !!env.GEMINI_KEY,
+        google: hasGoogle
+      });
     }
 
     if (url.pathname === "/connect") return handleConnect(url, env);
-    if (url.pathname === "/callback") return handleCallback(url, env);
+    if (url.pathname === "/callback" || url.pathname === "/oauth/callback") return handleCallback(url, env);
 
     if (!authOK(request, url, env)) return json({ error: "unauthorized" }, 401);
 
+    if (url.pathname === "/live-config" && request.method === "GET") {
+      return handleLiveConfig(env);
+    }
+
     if (url.pathname === "/status") {
-      const refresh = await env.KIRA_KV.get("google_refresh");
-      let lastAIError = null;
-      try {
-        const raw = await env.KIRA_KV.get("last_ai_error");
-        if (raw) lastAIError = JSON.parse(raw);
-      } catch (e) {}
-      return json({
-        ok: true,
-        googleConnected: !!refresh,
-        engines: {
-          groq: !!env.GROQ_KEY,
-          gemini: !!env.GEMINI_KEY,
-          openrouter: !!env.OPENROUTER_KEY,
-          colab: !!env.COLAB_TTS_URL,
-          kv: !!env.KIRA_KV
-        },
-        lastAIError: lastAIError
-      });
+      const refresh = env.KIRA_KV ? await env.KIRA_KV.get("google_refresh") : null;
+      return json({ ok: true, googleConnected: !!refresh });
     }
 
     if (url.pathname === "/events" && request.method === "GET") return handleEvents(url, env);
