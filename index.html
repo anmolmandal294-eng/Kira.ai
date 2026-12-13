@@ -765,6 +765,11 @@
           <option value="live">Gemini Live Human Voice (Uses Gemini Quota)</option>
         </select>
 
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.72rem; cursor:pointer; padding:4px 0;">
+          <input id="strictWakeToggle" type="checkbox" style="width:16px; height:16px; accent-color:var(--gold);" />
+          <span>🛡️ Strict Wake-Word Mode (Sirf "Hey Kira" bolne par hi sune)</span>
+        </label>
+
         <button class="hud-btn" onclick="saveSystemSettings()">SAVE SYSTEM CONFIG</button>
         <button class="hud-btn" style="background:transparent;" onclick="forceRefreshApp()">🔄 CLEAR CACHE & RELOAD (v16)</button>
       </div>
@@ -1054,7 +1059,7 @@
       if (!mine.length) return false;
       let hit = 0;
       said.forEach(w => { if (mine.indexOf(w) !== -1) hit++; });
-      return said.length >= 2 && (hit / said.length) >= 0.75;
+      return (said.length === 1 && hit === 1) || (said.length >= 2 && (hit / said.length) >= 0.65);
     }
 
     // Boss ne beech me baat ki -> KIRA ruki aur naya order le liya
@@ -1370,15 +1375,33 @@
       // FIX (main bug): pehle sirf aakhri result tukda padha jata tha.
       // Isliye 50 shabdon me se 3-4 shabd hi KIRA tak pahunchte the.
       // Ab har result (final + adhoora) jod kar poora vaakya banta hai.
+      function isNoiseArtifact(txt, conf) {
+        const clean = String(txt || "").toLowerCase().replace(/[^\w\u0900-\u097F\s]/g, " ").replace(/\s+/g, " ").trim();
+        if (!clean || clean.length < 2) return true;
+        if (/(kira|कीरा|stop|ruko|sleep|lock|रुको|चुप|बंद)/i.test(clean)) return false;
+        if (conf > 0 && conf < 0.58) return true;
+        if (/^(uh+|um+|ah+|eh+|oh+|hm+|mhm+|ha+|haan|the|and|for|you|are|a|i|o|ok|okay|ek|to|se|me|ko|ka|ki|ke|हम्+|हं|हाँ|उह|आह|अं)$/i.test(clean)) return true;
+        const words = clean.split(" ").filter(Boolean);
+        if (words.length === 1 && clean.length < 4) return true;
+        return false;
+      }
+
       recognition.onresult = (event) => {
         if (event.results.length < consumedCount) consumedCount = 0;
 
         let interim = "";
+        let bestConf = 0;
         for (let i = Math.max(event.resultIndex, consumedCount); i < event.results.length; i++) {
           const result = event.results[i];
           const text = (result[0] && result[0].transcript ? result[0].transcript : "").trim();
+          const conf = (result[0] && typeof result[0].confidence === "number") ? result[0].confidence : 0;
           if (!text) continue;
           if (result.isFinal) {
+            if (isNoiseArtifact(text, conf)) {
+              consumedCount = i + 1;
+              continue;
+            }
+            if (conf > bestConf) bestConf = conf;
             finalBuf = (finalBuf + " " + text).trim();
             consumedCount = i + 1;
           } else {
@@ -1390,20 +1413,20 @@
 
         const fullText = (finalBuf + " " + interimBuf).replace(/\s+/g, " ").trim();
         latestTranscript = fullText;
-        if (!fullText) return;
+        if (!fullText || isNoiseArtifact(fullText, bestConf)) return;
 
-        // BARGE-IN: KIRA bol rahi ho ya soch rahi ho, Boss beech mein bole to turant chup hokar sunegi
+        // BARGE-IN: Hawa, girne ki aawaz ya KIRA ke apne echo par kabhi cutoff nahi hoga
         if (isSpeaking || isThinking || Date.now() < ignoreEchoUntil) {
           const said = fullText.toLowerCase().replace(/[^\w\u0900-\u097F\s]/g, "").trim();
           if (!said) return;
-          // 1. Rukne ka seedha order
           if (/^(stop|ruko|ruk jao|chup|chup raho|band|band karo|quiet|silence|रुको|चुप|बंद)$/.test(said)) {
             bargeIn("");
             return;
           }
-          // 2. Sirf exact speaker echo ho tabhi chhodo; naya shabd aate hi turant barge-in karo
           if (isEchoOfKira(fullText)) return;
-          // 3. Turant playback roko, aur Boss ka poora vaakya khatam hone par (200ms) turant jawab do
+          const bargeWords = said.split(/\s+/).filter(Boolean);
+          const hasWake = /(kira|कीरा)/i.test(said);
+          if (!hasWake && (bargeWords.length < 2 || said.length < 9)) return;
           cancelActiveWork();
           interruptSpeechImmediately();
           finalBuf = finalBuf || "";
@@ -1595,8 +1618,10 @@
       // Jawab taiyar ho raha ho to purana kaam chhod kar naya order lete hain
       if (isThinking) cancelActiveWork();
 
-      // 2. DORMANT -> INSTANT WAKE ON CALLING KIRA
-      if (isDormant) {
+      // 2. DORMANT ya STRICT WAKE-WORD MODE -> bina "Kira" bole shor ignore
+      const strictWake = lsGet("kira_strict_wake", "0") === "1";
+      if (isDormant || (strictWake && !/(kira|कीरा)/i.test(cleanedFull))) {
+        if (strictWake && !isDormant) return;
         if (/(hey\s*kira|hi\s*kira|hello\s*kira|wake\s*up\s*kira|uth\s*jao\s*kira|kira|कीरा)/i.test(cleanedFull)) {
           setDormant(false);
           const afterWake = cleanedFull.replace(/^(hey\s*kira|hi\s*kira|hello\s*kira|wake\s*up\s*kira|uth\s*jao\s*kira|kira|कीरा)[,\s]*/gi, "").trim();
@@ -3175,6 +3200,8 @@
       document.getElementById("directGeminiKeyInput").value = lsGet("kira_direct_gemini_key", "");
       document.getElementById("liveModelSelect").value = lsGet("kira_live_model", "models/gemini-2.5-flash-native-audio-preview-09-2025");
       document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "instant");
+      const swEl = document.getElementById("strictWakeToggle");
+      if (swEl) swEl.checked = lsGet("kira_strict_wake", "0") === "1";
       document.getElementById("agentApiInput").value = lsGet("kira_google_api", "");
       document.getElementById("agentKeyInput").value = lsGet("kira_agent_key", "");
       document.getElementById("gStatus").textContent = agentReady() ? "READY" : "NOT SET";
@@ -3241,6 +3268,8 @@
       const cKey = document.getElementById("colabKeyInput").value.trim();
       const newPass = document.getElementById("voicePassInput").value.trim();
       const vMode = document.getElementById("voiceModeSelect").value;
+      const swEl = document.getElementById("strictWakeToggle");
+      if (swEl) lsSet("kira_strict_wake", swEl.checked ? "1" : "0");
       const directGKey = document.getElementById("directGeminiKeyInput").value.trim();
       const liveMod = document.getElementById("liveModelSelect").value;
       const oldPass = getVoicePassword();
