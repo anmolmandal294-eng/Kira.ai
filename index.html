@@ -1294,6 +1294,28 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) armMic();
     });
+    // FIX: browser sound block karta hai to pehla tap audio chalu kar deta hai
+    let pendingPlay = null;
+    let audioUnlocked = false;
+    document.addEventListener("pointerdown", () => {
+      if (!audioUnlocked) {
+        audioUnlocked = true;
+        try {
+          const silent = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=");
+          silent.volume = 0.01;
+          silent.play().catch(() => {});
+        } catch (e) {}
+      }
+      if (!pendingPlay) return;
+      const p = pendingPlay;
+      pendingPlay = null;
+      document.getElementById("statusText").textContent = "SPEAKING...";
+      p.audio.play().catch(() => {
+        p.cleanup();
+        speakWithDeviceFemale("Yes Boss, jawab screen par likha hai, par phone ne sound rok diya hai.", p.finish);
+      });
+    }, { passive: true });
+
     // Browser pehli baar permission rok de to agle touch par dobara try
     document.addEventListener("pointerdown", () => {
       if (agentOff) {
@@ -1630,7 +1652,13 @@
         const cleanup = () => URL.revokeObjectURL(audioUrl);
         activeAudio.onended = () => { cleanup(); finishSpeaking(); };
         activeAudio.onerror = () => { cleanup(); speakWithDeviceFemale(message, finishSpeaking); };
-        await activeAudio.play();
+        try {
+          await activeAudio.play();
+        } catch (playErr) {
+          // FIX: mobile browser sound block kare to pehle tap par audio bajta hai
+          pendingPlay = { audio: activeAudio, cleanup: cleanup, finish: finishSpeaking };
+          document.getElementById("statusText").textContent = "TAP SOUND KE LIYE";
+        }
       } catch (err) {
         if (err && err.name === "AbortError") return;
         document.getElementById("voiceEngineDiag").textContent = "Active Voice: Device Female Voice";
