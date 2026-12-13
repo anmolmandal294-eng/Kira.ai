@@ -443,6 +443,70 @@
       color: var(--platinum);
       border: 1px solid rgba(255, 183, 3, 0.16);
     }
+
+    /* STEALTH CORNER ACCESS GLYPH */
+    #stealthUnlockBtn {
+      position: fixed;
+      right: 10px;
+      bottom: 10px;
+      width: 22px;
+      height: 22px;
+      z-index: 45;
+      opacity: 0.2;
+      background: transparent;
+      border: 1px solid rgba(255, 183, 3, 0.35);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      color: var(--gold);
+      transition: opacity 0.2s, transform 0.2s;
+      padding: 0;
+    }
+    #stealthUnlockBtn:active, #stealthUnlockBtn:hover {
+      opacity: 0.85;
+      transform: scale(1.08);
+    }
+    #stealthPassModal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      background: rgba(2, 3, 6, 0.82);
+      backdrop-filter: blur(10px);
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    .stealth-card {
+      width: 100%;
+      max-width: 310px;
+      background: var(--glass-strong);
+      border: 1px solid rgba(255, 183, 3, 0.4);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 0 28px rgba(0, 0, 0, 0.75);
+    }
+    .pass-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .eye-btn {
+      flex: none;
+      width: 38px;
+      height: 36px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 183, 3, 0.28);
+      background: rgba(7, 9, 13, 0.92);
+      color: var(--gold);
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
   </style>
 </head>
 <body>
@@ -570,6 +634,32 @@
     </div>
   </div>
 
+  <!-- STEALTH CORNER ACCESS ICON & MODAL -->
+  <button id="stealthUnlockBtn" title="Access" onclick="openStealthPassModal()" aria-label="Quick Access">
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+      <circle cx="12" cy="10" r="4"/>
+      <path d="M12 14v6M9.5 18h5"/>
+    </svg>
+  </button>
+
+  <div id="stealthPassModal" onclick="if(event.target===this) closeStealthPassModal()">
+    <div class="stealth-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span style="font-size:0.72rem; font-weight:800; letter-spacing:1.4px; color:var(--gold);">CORE ACCESS</span>
+        <button class="tab-chip" style="flex:none; padding:3px 9px;" onclick="closeStealthPassModal()">✕</button>
+      </div>
+      <div class="pass-row">
+        <input id="stealthPassInput" type="password" placeholder="Type password..." onkeypress="if(event.key==='Enter') submitStealthPassword()" />
+        <button class="eye-btn" type="button" onclick="toggleInputMask('stealthPassInput', this)">👁</button>
+      </div>
+      <div id="stealthPassMsg" style="font-size:0.68rem; color:var(--crimson); min-height:14px;"></div>
+      <div style="display:flex; gap:8px;">
+        <button class="hud-btn" style="flex:1;" onclick="submitStealthPassword()">UNLOCK</button>
+        <button class="hud-btn" style="flex:1; background:transparent;" onclick="closeStealthPassModal()">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
   <!-- COMMAND MATRIX DRAWER -->
   <div id="commandDrawer" class="drawer-backdrop">
     <div class="drawer-card">
@@ -641,8 +731,11 @@
         <label style="font-size:0.7rem;">🔑 Colab API Key:</label>
         <input id="colabKeyInput" type="text" placeholder="sk-my-secret-agent-key-123" />
 
-        <label style="font-size:0.7rem;">🔐 Spoken Voice Password:</label>
-        <input id="voicePassInput" type="text" placeholder="Arvind Boss" />
+        <label style="font-size:0.7rem;">🔐 Voice / Stealth Password: <span id="savedPassPreview" style="color:var(--gold); font-weight:700;"></span></label>
+        <div class="pass-row">
+          <input id="voicePassInput" type="text" placeholder="Arvind Boss" />
+          <button class="eye-btn" type="button" onclick="toggleInputMask('voicePassInput', this)">👁</button>
+        </div>
 
         <label style="font-size:0.7rem;">🎵 Local Welcome Audio Clip (Optional MP3/WAV):</label>
         <label class="hud-btn" style="text-align:center;">
@@ -672,7 +765,7 @@
         </select>
 
         <button class="hud-btn" onclick="saveSystemSettings()">SAVE SYSTEM CONFIG</button>
-        <button class="hud-btn" style="background:transparent;" onclick="forceRefreshApp()">🔄 CLEAR CACHE & RELOAD (v14)</button>
+        <button class="hud-btn" style="background:transparent;" onclick="forceRefreshApp()">🔄 CLEAR CACHE & RELOAD (v15)</button>
       </div>
 
       <!-- TAB 7: JARVIS AGENT (GOOGLE + SCHEDULER + INBOX) -->
@@ -1528,6 +1621,87 @@
       }
     }
 
+    function toggleInputMask(inputId, btn) {
+      const el = document.getElementById(inputId);
+      if (!el) return;
+      el.type = el.type === "password" ? "text" : "password";
+      if (btn) btn.style.opacity = el.type === "text" ? "1" : "0.65";
+    }
+
+    function openStealthPassModal() {
+      const modal = document.getElementById("stealthPassModal");
+      const inp = document.getElementById("stealthPassInput");
+      const msg = document.getElementById("stealthPassMsg");
+      if (msg) msg.textContent = "";
+      if (inp) {
+        inp.value = "";
+        inp.type = "password";
+      }
+      if (modal) modal.style.display = "flex";
+      setTimeout(() => { if (inp) inp.focus(); }, 60);
+    }
+
+    function closeStealthPassModal() {
+      const modal = document.getElementById("stealthPassModal");
+      if (modal) modal.style.display = "none";
+    }
+
+    function submitStealthPassword() {
+      const inp = document.getElementById("stealthPassInput");
+      const msg = document.getElementById("stealthPassMsg");
+      const val = inp ? inp.value.trim() : "";
+      if (!val) {
+        if (msg) msg.textContent = "Password daaliye Boss.";
+        return;
+      }
+      if (checkPasswordSilent(val)) {
+        closeStealthPassModal();
+        if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
+          if (KiraLiveAudio.connected && KiraLiveAudio.setupDone) {
+            KiraLiveAudio.sendTextTurn("System unlock ho gaya hai. Ab khushi se bolo: 'Yes Boss, access granted. Welcome back Arvind Boss, main sun rahi hoon.'");
+          } else {
+            KiraLiveAudio.connect().then(ok => {
+              if (!ok) playWelcomeGreeting();
+            });
+          }
+        } else {
+          playWelcomeGreeting();
+        }
+      } else {
+        if (msg) msg.textContent = "❌ Galat password hai.";
+      }
+    }
+
+    function changeVoicePassword(rawNewPass) {
+      const clean = String(rawNewPass || "").replace(/[.!?,।]+$/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+      if (clean.length < 2) return false;
+      lsSet("kira_voice_pass", clean);
+      const inp = document.getElementById("voicePassInput");
+      if (inp) inp.value = clean;
+      const prev = document.getElementById("savedPassPreview");
+      if (prev) prev.textContent = "(Saved: " + clean + ")";
+      showToast("Password Updated: " + clean);
+      replyVoice("Aapka naya password " + clean + " save kar diya hai.");
+      return true;
+    }
+
+    function handlePasswordVoiceCommand(cmd) {
+      const s = String(cmd || "").trim();
+      if (/(mera\s*password\s*kya\s*hai|password\s*batao|saved\s*password|show\s*password|password\s*dikhao|पासवर्ड\s*क्या\s*है|पासवर्ड\s*बताओ)/i.test(s)) {
+        const cur = lsGet("kira_voice_pass", "Arvind Boss");
+        replyVoice("Aapka saved password " + cur + " hai.");
+        return true;
+      }
+      const m = s.match(/(?:password\s*(?:change\s*kar(?:ke|\s*do)?|badal\s*kar(?:ke)?|set\s*karo|rakh\s*do|yaad\s*rakhna|to|is)|naya\s*password|change\s*password\s*(?:to|as)?|set\s*password\s*(?:to|as)?)\s+(.+?)(?:\s*(?:kar\s*do|rakh\s*do|set\s*karo|karna|yaad\s*rakhna))?$/i);
+      if (m && m[1]) {
+        const candidate = m[1].replace(/^(?:ko|ki|ka|to|as|is)\s+/i, "").trim();
+        if (candidate.length >= 2 && !/^(kya|change|badlo|batao)$/i.test(candidate)) {
+          return changeVoicePassword(candidate);
+        }
+      }
+      return false;
+    }
+
     function verifySpokenPassword(spokenText) {
       if (checkPasswordSilent(spokenText)) {
         if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
@@ -1662,6 +1836,9 @@
       }
       if (/^(lock\s*kira|lock\s*system|system\s*lock\s*karo|लॉक\s*करो)$/i.test(cmd)) {
         lockSystem();
+        return;
+      }
+      if (handlePasswordVoiceCommand(cmd)) {
         return;
       }
       if (/(camera\s*off|camera\s*band|close\s*camera|band\s*karo\s*camera|कैमरा\s*बंद)/i.test(cmd)) {
@@ -1905,7 +2082,7 @@
         const res = await fetch(agentApi() + "/tts", {
           method: "POST",
           headers: ttsHeaders,
-          signal: speechAbortController.signal,
+          signal: AbortSignal.any ? AbortSignal.any([speechAbortController.signal, AbortSignal.timeout(1600)]) : speechAbortController.signal,
           body: JSON.stringify({
             text: message.slice(0, 600),
             colabUrl: savedColabUrl,
@@ -2957,7 +3134,10 @@
       document.getElementById("contactsBox").value = lsGet("kira_contacts", "");
       document.getElementById("colabUrlInput").value = lsGet("kira_colab_url", "");
       document.getElementById("colabKeyInput").value = lsGet("kira_colab_key", "sk-my-secret-agent-key-123");
-      document.getElementById("voicePassInput").value = lsGet("kira_voice_pass", "Arvind Boss");
+      const curSavedPass = lsGet("kira_voice_pass", "Arvind Boss");
+      document.getElementById("voicePassInput").value = curSavedPass;
+      const prevEl = document.getElementById("savedPassPreview");
+      if (prevEl) prevEl.textContent = "(Saved: " + curSavedPass + ")";
       document.getElementById("hookUrlInput").value = lsGet("kira_hook", "");
       document.getElementById("directGeminiKeyInput").value = lsGet("kira_direct_gemini_key", "");
       document.getElementById("liveModelSelect").value = lsGet("kira_live_model", "models/gemini-2.5-flash-native-audio-preview-09-2025");
@@ -3103,6 +3283,7 @@
       setupDone: false,
       bargeCooldownUntil: 0,
       autoReconnect: true,
+      minimalSetup: false,
 
       isEnabled() {
         return lsGet("kira_voice_mode", "live") === "live";
@@ -3187,22 +3368,25 @@
               ws.send(JSON.stringify({
                 setup: {
                   model: data.model || "models/gemini-2.5-flash-native-audio-preview-09-2025",
-                  generationConfig: {
+                  generationConfig: Object.assign({
                     responseModalities: ["AUDIO"],
-                    thinkingConfig: /gemini-2\.5/i.test(data.model || "") ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" },
                     speechConfig: {
                       voiceConfig: { prebuiltVoiceConfig: { voiceName: data.voice || "Aoede" } }
                     }
-                  },
-                  realtimeInputConfig: {
-                    automaticActivityDetection: {
-                      startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
-                      endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-                      prefixPaddingMs: 80,
-                      silenceDurationMs: 200
-                    },
-                    activityHandling: "START_OF_ACTIVITY_INTERRUPTS"
-                  },
+                  }, this.minimalSetup ? {} : {
+                    thinkingConfig: /gemini-2\.5/i.test(data.model || "") ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" }
+                  }),
+                  ...(this.minimalSetup ? {} : {
+                    realtimeInputConfig: {
+                      automaticActivityDetection: {
+                        startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+                        endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+                        prefixPaddingMs: 80,
+                        silenceDurationMs: 200
+                      },
+                      activityHandling: "START_OF_ACTIVITY_INTERRUPTS"
+                    }
+                  }),
                   inputAudioTranscription: {},
                   outputAudioTranscription: {},
                   tools: [{
@@ -3247,7 +3431,7 @@
                         "1. LOCKED MODE: Agar system LOCKED hai, to sabse pehle Boss se unka voice password maango ('Boss, access ke liye apna voice password boliye.'). Jab tak Boss sahi password ('" + getVoicePassword() + "') na bolein, koi bhi task mat karo aur sirf password maango. Jaise hi Boss password bolein, TURANT `verify_voice_password` tool call karo.",
                         "2. UNLOCKED MODE: Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
                         "3. Bilkul asli insaan ki tarah chhote, natural aur clear Hinglish vaakyon mein baat karo. Normal sawal ka jawab 1-2 chhote sentences mein do.",
-                        "4. MANDATORY TOOL RULE: Sirf jab Boss koi DEVICE ACTION bolein (app kholna, camera on/off/scan, alarm, message, call, calendar, ya code likhna) tabhi `execute_kira_task` call karo. Baaki har normal sawal, baatcheet, aur jaankari ka jawab bina tool call kiye seedha turant aawaaz mein do.",
+                        "4. MANDATORY TOOL RULE: Sirf jab Boss koi DEVICE ACTION bolein (app kholna, camera on/off/scan, alarm, message, call, calendar, password change/check karna, ya code likhna) tabhi `execute_kira_task` call karo. Baaki har normal sawal, baatcheet, aur jaankari ka jawab bina tool call kiye seedha turant aawaaz mein do.",
                         "Live Telemetry: " + liveBatterySummary + " | " + liveWeatherSummary,
                         "Active Projects: " + projs,
                         contacts ? ("Saved Contacts: " + contacts) : "",
@@ -3320,6 +3504,8 @@
                             handledLocally = true;
                           } else if (/(lock\s*kira|lock\s*system|system\s*lock|लॉक\s*करो)/i.test(taskCmd)) {
                             lockSystem();
+                            handledLocally = true;
+                          } else if (handlePasswordVoiceCommand(taskCmd)) {
                             handledLocally = true;
                           } else if (/(camera\s*off|camera\s*band|close\s*camera|कैमरा\s*बंद)/i.test(taskCmd)) {
                             stopLiveCamera(false);
@@ -3437,6 +3623,12 @@
               if (ev && ev.code && ev.code !== 1000 && ev.code !== 1005) {
                 const reasonTxt = ev.reason ? (" (" + ev.reason + ")") : "";
                 showToast("Live WS [" + ev.code + "]" + reasonTxt);
+                document.getElementById("voiceEngineDiag").textContent = "Live WS Closed [" + ev.code + "]" + reasonTxt;
+                if (!wasSetup && !this.minimalSetup && this.autoReconnect && this.isEnabled()) {
+                  this.minimalSetup = true;
+                  setTimeout(() => this.connect(), 500);
+                  return;
+                }
               }
               if (!isLocked && !isDormant && !agentOff) {
                 document.getElementById("statusText").textContent = "KIRA ONLINE";
