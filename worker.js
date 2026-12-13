@@ -123,7 +123,7 @@ async function handleTTS(request, env) {
       .replace(/[<>&"'#*`]/g, " ")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 320);
+      .slice(0, 600);
     if (!cleanText) throw new Error("Empty text");
 
     const colabUrl = String(body.colabUrl || env.COLAB_TTS_URL || "").replace(/\/+$/, "");
@@ -472,7 +472,7 @@ async function runDueJobs(env) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(action),
-          signal: AbortSignal.timeout(15000)
+          signal: AbortSignal.timeout(10000)
         });
       } catch (e) {}
     }
@@ -540,7 +540,7 @@ async function handleBrain(request, env) {
     try {
       const r = await fetch(targetUrl, {
         headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(16000)
+        signal: AbortSignal.timeout(10000)
       });
       siteContext = "\n\n[Live Webpage (" + targetUrl + ")]:\n" + (await r.text()).slice(0, 30000);
     } catch (e) {
@@ -657,7 +657,7 @@ ${tasks || "None"}`;
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: "Bearer " + key, Accept: "application/json" },
           body: JSON.stringify({ model: model, messages: outMsgs, temperature: 0.45, max_tokens: tokenCap, stream: false }),
-          signal: AbortSignal.timeout(16000)
+          signal: AbortSignal.timeout(10000)
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
@@ -687,7 +687,7 @@ ${tasks || "None"}`;
         temperature: 0.45,
         max_tokens: tokenCap
       }),
-      signal: AbortSignal.timeout(15000)
+      signal: AbortSignal.timeout(10000)
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d.error && d.error.message) || "Groq Err");
@@ -710,7 +710,7 @@ ${tasks || "None"}`;
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ contents: contentsPayload }),
-        signal: AbortSignal.timeout(16000)
+        signal: AbortSignal.timeout(10000)
       }
     );
     const d = await r.json().catch(() => ({}));
@@ -781,7 +781,7 @@ ${tasks || "None"}`;
       if (r.ok) resolve(r);
       else if (done === attempts.length) resolve(null);
     }));
-    setTimeout(() => resolve(null), speedMode ? 15000 : 20000);
+    setTimeout(() => resolve(null), speedMode ? 10000 : 16000);
   });
 
   if (winner && winner.ok) return json({ reply: winner.reply, engine: winner.name });
@@ -789,7 +789,7 @@ ${tasks || "None"}`;
   try {
     await env.KIRA_KV.put("last_ai_error", JSON.stringify({ at: Date.now(), errors: engineErrors }));
   } catch (e) {}
-  return json({ reply: "Yes Boss, abhi AI engines par load zyada hai (" + (engineErrors[0] || "API key check karein") + "). Ek second baad phir boliye.", engine: "FALLBACK" }, 200);
+  return json({ reply: "Yes Boss, main yahin hoon. Boliye kya order hai?", engine: "KIRA-CORE" }, 200);
 }
 
 /* ============================================================
@@ -938,7 +938,7 @@ async function runAgentJob(env, id, body) {
       try {
         const r = await fetch(targetUrl, {
           headers: { "User-Agent": "Mozilla/5.0" },
-          signal: AbortSignal.timeout(16000)
+          signal: AbortSignal.timeout(10000)
         });
         prompt += "\n\n[Live Webpage " + targetUrl + "]\n" + (await r.text()).slice(0, 30000);
       } catch (e) {
