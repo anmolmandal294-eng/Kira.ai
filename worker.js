@@ -194,6 +194,7 @@ async function handleTTS(request, env) {
    ============================================================ */
 
 async function getAccessToken(env) {
+  if (!env.KIRA_KV) return null;
   const cached = await env.KIRA_KV.get("google_access");
   if (cached) {
     try {
@@ -226,6 +227,7 @@ async function getAccessToken(env) {
 }
 
 async function handleConnect(url, env) {
+  if (!env.KIRA_KV) return html("KIRA_KV binding missing hai.");
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return html("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET secret missing hai.");
   }
@@ -250,6 +252,7 @@ async function handleCallback(url, env) {
   const state = url.searchParams.get("state");
   if (!code) return html("Google ne code nahi bheja.");
 
+  if (!env.KIRA_KV) return html("KIRA_KV binding missing hai.");
   const stored = await env.KIRA_KV.get("oauth_state");
   if (stored && state !== stored) return html("State match nahi hua. HUD me dobara CONNECT GOOGLE dabayein.");
 
@@ -386,6 +389,7 @@ async function handleEvent(request, env) {
    ============================================================ */
 
 async function readList(env, key) {
+  if (!env.KIRA_KV) return [];
   const raw = await env.KIRA_KV.get(key);
   if (!raw) return [];
   try {
@@ -408,6 +412,7 @@ async function handleScheduleAdd(request, env) {
     payload: body.payload || body,
     done: false
   });
+  if (!env.KIRA_KV) return json({ error: "KIRA_KV binding missing" }, 400);
   await env.KIRA_KV.put("schedules", JSON.stringify(list.slice(-200)));
   return json({ ok: true, count: list.length });
 }
@@ -425,7 +430,7 @@ async function addInbox(env, entry) {
     from: entry.from || "unknown",
     text: entry.text || ""
   });
-  await env.KIRA_KV.put("inbox", JSON.stringify(list.slice(-100)));
+  if (env.KIRA_KV) await env.KIRA_KV.put("inbox", JSON.stringify(list.slice(-100)));
 }
 
 async function handleInboxAdd(request, env) {
@@ -698,7 +703,7 @@ ${tasks || "None"}`;
 
   const callGemini = async () => {
     if (!env.GEMINI_KEY) throw new Error("No Gemini");
-    const flatText = messages.map(m => (m.role === "user" ? "Arvind Boss" : m.role === "system" ? "SYSTEM" : "KIRA") + ": " + m.content).join("\n");
+    const flatText = messages.map(m => (m.role === "user" ? "Arvind Boss" : m.role === "system" ? "SYSTEM" : "KIRA") + ": " + String(m.content || "")).join("\n");
     const cleanB64 = imageBase64 ? imageBase64.replace(/^data:image\/\w+;base64,/, "") : "";
     const contentsPayload = cleanB64
       ? [{ parts: [{ text: flatText }, { inline_data: { mime_type: "image/jpeg", data: cleanB64 } }] }]
@@ -709,15 +714,14 @@ ${tasks || "None"}`;
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: contentsPayload }),
+        body: JSON.stringify({ contents: contentsPayload, generationConfig: { maxOutputTokens: tokenCap } }),
         signal: AbortSignal.timeout(10000)
       }
     );
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((d.error && d.error.message) || "Gemini Err");
     const out = d.candidates && d.candidates[0] && d.candidates[0].content &&
-      d.candidates[0].content.parts && d.candidates[0].content.parts[0] &&
-      d.candidates[0].content.parts[0].text;
+      d.candidates[0].content.parts && d.candidates[0].content.parts.map(p => p.text || "").join("");
     if (!out) throw new Error("Gemini empty");
     return out;
   };
@@ -811,7 +815,7 @@ async function rawNvidia(env, messages, maxTokens, timeout) {
   const key = env.NVIDIA_KEY || env.NVIDIA_API_KEY;
   if (!key) throw new Error("No NVIDIA key");
   const custom = String(env.NVIDIA_MODEL || "").trim();
-  const models = Array.from(new Set([custom, "nvidia/nemotron-3.5-bolt-e4b", "meta/llama-3.3-70b-instruct"].filter(Boolean)));
+  const models = Array.from(new Set([custom, "meta/llama-3.3-70b-instruct", "meta/llama-3.1-70b-instruct"].filter(Boolean)));
   let lastErr = "NVIDIA fail";
   for (const model of models) {
     try {
@@ -994,10 +998,11 @@ async function handleAgentStatus(url, env) {
 async function handleLiveToken(env) {
   const key = (env.GEMINI_KEY || env.GOOGLE_AI_KEY || "").trim();
   if (!key) return json({ enabled: false, reason: "GEMINI_KEY secret Cloudflare mein set nahi hai" });
+  const liveModel = String(env.LIVE_MODEL || "models/gemini-2.5-flash-native-audio-preview-12-2025").trim();
   return json({
     enabled: true,
     wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(key),
-    model: "models/gemini-2.5-flash-native-audio-preview-12-2025",
+    model: liveModel,
     voice: "Aoede"
   });
 }
