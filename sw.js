@@ -1,5 +1,5 @@
 /* KIRA service worker — app shell cache. Worker/AI calls ko touch nahi karta. */
-const CACHE = "kira-shell-v1";
+const CACHE = "kira-shell-v2";
 const SHELL = ["./index.html", "./manifest.json", "./icon.svg"];
 
 self.addEventListener("install", event => {
