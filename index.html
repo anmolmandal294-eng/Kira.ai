@@ -760,9 +760,9 @@
 
         <label style="font-size:0.7rem;">Voice Output Engine:</label>
         <select id="voiceModeSelect">
-          <option value="live">Gemini Live Human Voice (Real-Time WebSocket + Interruption)</option>
+          <option value="instant">Ultra-Fast Device Female Voice (0ms Delay — 100% Free)</option>
           <option value="cloud">Neural Cloud Voice (Consistent Hindi/English)</option>
-          <option value="instant">Ultra-Fast Device Female Voice (0ms Delay)</option>
+          <option value="live">Gemini Live Human Voice (Uses Gemini Quota)</option>
         </select>
 
         <button class="hud-btn" onclick="saveSystemSettings()">SAVE SYSTEM CONFIG</button>
@@ -841,7 +841,7 @@
     let consumedCount = 0;
     let lastResultsLength = 0;
     // Aakhri word ke baad itna wait, phir hi jawab
-    const END_OF_SPEECH_MS = 90;
+    const END_OF_SPEECH_MS = 550;
     // Password gate: page khulte hi KIRA khud password maangti hai
     let bootPrompted = false;
     let passPromptCount = 0;
@@ -1412,7 +1412,7 @@
           document.getElementById("statusText").textContent = "CAPTURING...";
           document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(fullText) + "</span>";
           clearTimeout(silenceTimer);
-          silenceTimer = setTimeout(flushSpeech, 200);
+          silenceTimer = setTimeout(flushSpeech, 1200);
           return;
         }
 
@@ -1423,7 +1423,7 @@
         // MIC FIX: adhoora vaakya (interim) ho to zyada wait, taaki beech ka pause
         // baat ko nahi kaate. Poora final vaakya ho to turant jawab.
         clearTimeout(silenceTimer);
-        const waitMs = interimBuf ? 150 : (finalBuf ? END_OF_SPEECH_MS : 120);
+        const waitMs = interimBuf ? 1400 : (finalBuf ? END_OF_SPEECH_MS : 900);
         silenceTimer = setTimeout(flushSpeech, waitMs);
       };
 
@@ -1434,7 +1434,7 @@
         document.getElementById("micLevelBar").style.width = "30%";
 
         // Jo shabd aa chuke hain wo chhoot na jayein
-        if (finalBuf.trim() && !isSpeaking) flushSpeech();
+        if ((finalBuf + " " + interimBuf).trim() && !isSpeaking) flushSpeech();
         finalBuf = "";
         interimBuf = "";
         consumedCount = 0;
@@ -2086,7 +2086,7 @@
         }
       };
 
-      const voiceMode = lsGet("kira_voice_mode", "live");
+      const voiceMode = lsGet("kira_voice_mode", "instant");
       if (voiceMode === "instant") {
         document.getElementById("voiceEngineDiag").textContent = "Active Voice: Instant Device Female";
         speakWithDeviceFemale(message, finishSpeaking);
@@ -3174,7 +3174,7 @@
       document.getElementById("hookUrlInput").value = lsGet("kira_hook", "");
       document.getElementById("directGeminiKeyInput").value = lsGet("kira_direct_gemini_key", "");
       document.getElementById("liveModelSelect").value = lsGet("kira_live_model", "models/gemini-2.5-flash-native-audio-preview-09-2025");
-      document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "live");
+      document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "instant");
       document.getElementById("agentApiInput").value = lsGet("kira_google_api", "");
       document.getElementById("agentKeyInput").value = lsGet("kira_agent_key", "");
       document.getElementById("gStatus").textContent = agentReady() ? "READY" : "NOT SET";
@@ -3319,7 +3319,7 @@
       minimalSetup: false,
 
       isEnabled() {
-        return lsGet("kira_voice_mode", "live") === "live";
+        return lsGet("kira_voice_mode", "instant") === "live";
       },
 
       pauseBrowserSR() {
