@@ -1359,7 +1359,7 @@
         speakingSince = 0;
         ignoreEchoUntil = Date.now() + 400;
       }
-      if (isArmed && !isRecognizing && recognition) {
+      if (isArmed && !isRecognizing && recognition && !(typeof KiraLiveAudio !== "undefined" && (KiraLiveAudio.connected || KiraLiveAudio.connecting))) {
         try { recognition.start(); } catch (e) {}
       }
     }, 800);
@@ -2917,9 +2917,10 @@
 
   <script>
     /* ============================================================
-       10. GEMINI MULTIMODAL LIVE AUDIO WEBSOCKET ENGINE
-       Real-time human-like female voice (Aoede) + instant barge-in +
-       auto-delegation to background NVIDIA/Gemini specialist agents.
+       10. GEMINI MULTIMODAL LIVE AUDIO WEBSOCKET ENGINE (v3 — Conflict-Free)
+       - Releases browser SpeechRecognition cleanly while Live WS is active so Android mic never conflicts
+       - Streams 16kHz PCM audio to Gemini Live & plays 24kHz Aoede human female voice
+       - Supports Gemini Live Function/Tool Calling for all phone, camera, calendar & alarm tasks!
        ============================================================ */
     const KiraLiveAudio = {
       ws: null,
@@ -2931,33 +2932,60 @@
       connecting: false,
       playQueue: [],
       nextPlayTime: 0,
+      setupDone: false,
 
       isEnabled() {
         return lsGet("kira_voice_mode", "live") === "live";
+      },
+
+      pauseBrowserSR() {
+        if (recognition && isRecognizing) {
+          try { recognition.abort(); } catch (e) {}
+          isRecognizing = false;
+        }
+      },
+
+      resumeBrowserSR() {
+        if (isArmed && !isRecognizing && recognition && !this.connected) {
+          try { recognition.start(); } catch (e) {}
+        }
       },
 
       async connect() {
         if (this.connected || this.connecting || isLocked || agentOff) return false;
         if (!this.isEnabled()) return false;
         this.connecting = true;
+        this.setupDone = false;
+
         try {
           const data = await agentFetch("/live-token");
           if (!data || !data.enabled || !data.wsUrl) {
             this.connecting = false;
+            showToast(data && data.reason ? data.reason : "Live Voice unavailable");
             return false;
           }
+
+          this.pauseBrowserSR();
 
           this.outCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
           if (this.outCtx.state === "suspended") await this.outCtx.resume();
 
           this.micStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+              channelCount: 1
+            }
           });
 
           await new Promise((resolve, reject) => {
             const ws = new WebSocket(data.wsUrl);
             this.ws = ws;
-            const timer = setTimeout(() => { try { ws.close(); } catch (e) {} reject(new Error("WS timeout")); }, 8000);
+            const timer = setTimeout(() => {
+              try { ws.close(); } catch (e) {}
+              reject(new Error("Live WS timeout"));
+            }, 10000);
 
             ws.onopen = () => {
               clearTimeout(timer);
@@ -2966,6 +2994,8 @@
               const mem = lsGet("kira_long_memory", "");
               const projs = lsGet("kira_projects", DEFAULT_PROJECTS);
               const contacts = lsGet("kira_contacts", "");
+              const localTime = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+
               ws.send(JSON.stringify({
                 setup: {
                   model: data.model || "models/gemini-2.5-flash-native-audio-preview-12-2025",
@@ -2975,24 +3005,42 @@
                       voiceConfig: { prebuiltVoiceConfig: { voiceName: data.voice || "Aoede" } }
                     }
                   },
+                  tools: [{
+                    functionDeclarations: [
+                      {
+                        name: "execute_kira_task",
+                        description: "Execute any device, camera, app, alarm, WhatsApp/SMS message, call, Google Calendar event, or coding/research task requested by Arvind Boss.",
+                        parameters: {
+                          type: "OBJECT",
+                          properties: {
+                            command: {
+                              type: "STRING",
+                              description: "Exact task or command in Hinglish/English (e.g., 'camera on', 'kal 5 baje meeting rakho', 'subah 7 baje alarm lagao', 'instagram kholo', 'Swati ko WhatsApp karo ki main aa raha hoon')"
+                            }
+                          },
+                          required: ["command"]
+                        }
+                      }
+                    ]
+                  }],
                   systemInstruction: {
                     parts: [{
                       text: [
                         "Tum KIRA ho — Arvind Boss ki sharp, warm, natural human-like personal female executive assistant.",
-                        "Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
-                        "Bilkul asli insaan ki tarah chhote, natural Hinglish vaakyon mein baat karo. Robot jaisa lamba bhashan mat do.",
+                        "Current Time (India): " + localTime,
+                        "Mandatory Rules:",
+                        "1. Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
+                        "2. Bilkul asli insaan ki tarah chhote, natural aur clear Hinglish vaakyon mein baat karo. Robot jaisa lamba bhashan mat do.",
+                        "3. Jab bhi Arvind Boss koi bhi task ya action bolein (jaise camera on/off/scan, alarm lagana, WhatsApp/SMS/call karna, app kholna, calendar event banana/dekhna, ya code likhna), to TURANT `execute_kira_task` tool call karo aur saath mein chhota jawab do.",
                         "Live Telemetry: " + liveBatterySummary + " | " + liveWeatherSummary,
                         "Active Projects: " + projs,
-                        contacts ? ("Contacts: " + contacts) : "",
+                        contacts ? ("Saved Contacts: " + contacts) : "",
                         mem ? ("Memory: " + mem.slice(0, 1200)) : ""
                       ].filter(Boolean).join("\n")
                     }]
                   }
                 }
               }));
-              this._startMicStream();
-              document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
-              document.getElementById("voiceEngineDiag").textContent = "Active Voice: Gemini Live Human (Aoede WS)";
               resolve(true);
             };
 
@@ -3001,7 +3049,40 @@
                 const raw = typeof ev.data === "string" ? ev.data : await ev.data.text();
                 const msg = JSON.parse(raw);
 
-                // Instant Barge-in when Boss interrupts
+                if (msg.setupComplete) {
+                  this.setupDone = true;
+                  this._startMicStream();
+                  document.body.classList.add("mic-live");
+                  document.getElementById("micStateVal").textContent = "LIVE WS";
+                  document.getElementById("micLevelBar").style.width = "100%";
+                  document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
+                  document.getElementById("voiceEngineDiag").textContent = "Active Voice: Gemini Live Human (Aoede WS)";
+                  document.getElementById("captionBox").textContent = "🎙️ KIRA Live Connected — Boliye Boss, main sun rahi hoon...";
+                  return;
+                }
+
+                if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
+                  const responses = [];
+                  for (const fc of msg.toolCall.functionCalls) {
+                    if (fc.name === "execute_kira_task" && fc.args && fc.args.command) {
+                      const taskCmd = String(fc.args.command);
+                      showToast("Task: " + taskCmd);
+                      if (!parseAgentIntent(taskCmd)) {
+                        executeAgentCommand(taskCmd);
+                      }
+                      responses.push({
+                        id: fc.id,
+                        name: fc.name,
+                        response: { result: "Task executed: " + taskCmd }
+                      });
+                    }
+                  }
+                  if (responses.length && this.ws && this.ws.readyState === WebSocket.OPEN) {
+                    this.ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+                  }
+                  return;
+                }
+
                 if (msg.serverContent && msg.serverContent.interrupted) {
                   this.stopPlayback();
                   isSpeaking = false;
@@ -3016,7 +3097,7 @@
                     if (p.inlineData && p.inlineData.data) {
                       isSpeaking = true;
                       speakingSince = Date.now();
-                      voiceEnergy = 0.9;
+                      voiceEnergy = 0.92;
                       document.getElementById("statusText").textContent = "KIRA SPEAKING...";
                       this._enqueuePCM24k(p.inlineData.data);
                     }
@@ -3044,15 +3125,18 @@
               clearTimeout(timer);
               this.connected = false;
               this.connecting = false;
-              reject(new Error("WS error"));
+              reject(new Error("Live WS error"));
             };
 
-            ws.onclose = () => {
+            ws.onclose = (ev) => {
               this.connected = false;
               this.connecting = false;
+              this.setupDone = false;
               this._stopMicStream();
+              this.resumeBrowserSR();
               if (!isLocked && !isDormant && !agentOff) {
                 document.getElementById("statusText").textContent = "KIRA ONLINE";
+                if (ev && ev.reason) showToast("Live WS closed: " + ev.reason);
               }
             };
           });
@@ -3060,6 +3144,9 @@
         } catch (e) {
           this.connected = false;
           this.connecting = false;
+          this._stopMicStream();
+          this.resumeBrowserSR();
+          showToast("Live fallback mode active");
           return false;
         }
       },
@@ -3086,7 +3173,7 @@
           this.processor = processor;
 
           processor.onaudioprocess = (e) => {
-            if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+            if (!this.connected || !this.setupDone || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
             if (isDormant || isLocked || agentOff) return;
             const f32 = e.inputBuffer.getChannelData(0);
             let sum = 0;
@@ -3169,10 +3256,17 @@
         if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; }
         this.connected = false;
         this.connecting = false;
+        this.setupDone = false;
+        this.resumeBrowserSR();
       }
     };
 
-    // Hook KiraLiveAudio cleanly into existing unlock, sleep, lock, and interrupt flows
+    const _origInitMic = initExclusiveMicEngine;
+    initExclusiveMicEngine = function () {
+      if (typeof KiraLiveAudio !== "undefined" && (KiraLiveAudio.connected || KiraLiveAudio.connecting)) return;
+      return _origInitMic();
+    };
+
     const _origInterrupt = interruptSpeechImmediately;
     interruptSpeechImmediately = function () {
       _origInterrupt();
@@ -3184,7 +3278,7 @@
       const wasLocked = isLocked;
       _origVerifyPass(spokenText);
       if (wasLocked && !isLocked && KiraLiveAudio.isEnabled()) {
-        setTimeout(() => KiraLiveAudio.connect(), 1800);
+        setTimeout(() => KiraLiveAudio.connect(), 2200);
       }
     };
 
@@ -3210,8 +3304,6 @@
       _origDeactivate();
     };
 
-    // Route normal voice chat through Gemini Live WebSocket when connected,
-    // while keeping local actions, calendar, camera, and background code/research agents untouched!
     const _origExecuteCmd = executeAgentCommand;
     executeAgentCommand = async function (userMsg, directUrl, skipBackground) {
       const hasCamImg = Boolean(pendingImageBase64);
