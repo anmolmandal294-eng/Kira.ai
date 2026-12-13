@@ -564,7 +564,7 @@
   <div class="top-bar">
     <div class="hud-pill" onclick="toggleSleepState()">
       <span class="live-dot"></span>
-      <span id="statusText">SAY "HEY KIRA"</span>
+      <span id="statusText">KIRA ONLINE</span>
     </div>
     <div id="liveClock" class="clock-pill">--:--</div>
     <div class="hud-pill" onclick="openDrawer()">HUD •••</div>
@@ -631,7 +631,7 @@
       <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
     </div>
     <div id="captionBox" class="caption-panel" onclick="handleCoreTap()">
-      🎤 Boliye "Hey Kira" — mic khud khul jayega. Phir password boliye: "Arvind Boss".
+      🎤 KIRA Ready hai Boss — seedha apna sawal boliye.
     </div>
   </div>
 
@@ -818,9 +818,10 @@
 
     const WORKER_URL = "https://kira.anmolmandal294.workers.dev";
 
-    let isLocked = true;
+    let isLocked = false;
     let isArmed = false;
     let isRecognizing = false;
+    let micHardMuted = false;
     let isDormant = false;
     let isSpeaking = false;
     let speakingSince = 0;
@@ -1010,6 +1011,7 @@
        2. ECHO-SAFE SPEECH INTERRUPT ENGINE
        ============================================================ */
     function interruptSpeechImmediately() {
+      micHardMuted = false;
       if (speechAbortController) {
         try { speechAbortController.abort(); } catch (e) {}
         speechAbortController = null;
@@ -1354,6 +1356,11 @@
       recognition.maxAlternatives = 1;
 
       recognition.onstart = () => {
+        if (micHardMuted || isSpeaking) {
+          try { recognition.abort(); } catch (e) {}
+          isRecognizing = false;
+          return;
+        }
         isRecognizing = true;
         document.body.classList.add("mic-live");
         document.getElementById("micStateVal").textContent = "LIVE EAR";
@@ -1418,27 +1425,9 @@
         latestTranscript = fullText;
         if (!fullText || isNoiseArtifact(fullText, bestConf)) return;
 
-        // BARGE-IN: Hawa, girne ki aawaz ya KIRA ke apne echo par kabhi cutoff nahi hoga
-        if (isSpeaking || isThinking || Date.now() < ignoreEchoUntil) {
-          const said = fullText.toLowerCase().replace(/[^\w\u0900-\u097F\s]/g, "").trim();
-          if (!said) return;
-          if (/^(stop|ruko|ruk jao|chup|chup raho|band|band karo|quiet|silence|रुको|चुप|बंद)$/.test(said)) {
-            bargeIn("");
-            return;
-          }
-          if (isEchoOfKira(fullText)) return;
-          const bargeWords = said.split(/\s+/).filter(Boolean);
-          const hasWake = /(kira|कीरा)/i.test(said);
-          if (!hasWake && (bargeWords.length < 2 || said.length < 9)) return;
-          cancelActiveWork();
-          interruptSpeechImmediately();
-          finalBuf = finalBuf || "";
-          interimBuf = fullText;
-          voiceEnergy = 0.9;
-          document.getElementById("statusText").textContent = "CAPTURING...";
-          document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(fullText) + "</span>";
-          clearTimeout(silenceTimer);
-          silenceTimer = setTimeout(flushSpeech, 1200);
+        // HARD ECHO & THINKING GUARD: Bolte waqt ya sochte waqt mic se self-echo/abort nahi hoga.
+        // KIRA ko beech me rokne ke liye screen/orb par tap karein.
+        if (micHardMuted || isSpeaking || isThinking || Date.now() < ignoreEchoUntil) {
           return;
         }
 
@@ -1460,14 +1449,14 @@
         document.getElementById("micLevelBar").style.width = "30%";
 
         // Jo shabd aa chuke hain wo chhoot na jayein
-        if ((finalBuf + " " + interimBuf).trim() && !isSpeaking) flushSpeech();
+        if ((finalBuf + " " + interimBuf).trim() && !micHardMuted && !isSpeaking && Date.now() >= ignoreEchoUntil) flushSpeech();
         finalBuf = "";
         interimBuf = "";
         consumedCount = 0;
 
         // Mic turant dobara shuru (0ms wait) — deri hi nahi lagti
         setTimeout(() => {
-          if (isArmed && !isSpeaking && Date.now() >= ignoreEchoUntil && !isRecognizing) {
+          if (isArmed && !micHardMuted && !isSpeaking && Date.now() >= ignoreEchoUntil && !isRecognizing) {
             try { recognition.start(); } catch (e) {}
           }
         }, 120);
@@ -1487,10 +1476,10 @@
         } else {
           // TRANSIENT (no-speech / network / aborted): mic turant wapas chalu
           setTimeout(() => {
-            if (isArmed && !isRecognizing) {
+            if (isArmed && !micHardMuted && !isSpeaking && Date.now() >= ignoreEchoUntil && !isRecognizing) {
               try { recognition.start(); } catch (err) {}
             }
-          }, 150);
+          }, 220);
         }
       };
 
@@ -1503,10 +1492,11 @@
         try { speechSynthesis.cancel(); } catch (e) {}
         if (activeAudio) { try { activeAudio.pause(); } catch (e) {} activeAudio = null; }
         isSpeaking = false;
+        micHardMuted = false;
         speakingSince = 0;
         ignoreEchoUntil = Date.now() + 400;
       }
-      if (isArmed && !isSpeaking && Date.now() >= ignoreEchoUntil && !isRecognizing && recognition && !(typeof KiraLiveAudio !== "undefined" && (KiraLiveAudio.connected || KiraLiveAudio.connecting))) {
+      if (isArmed && !micHardMuted && !isSpeaking && Date.now() >= ignoreEchoUntil && !isRecognizing && recognition && !(typeof KiraLiveAudio !== "undefined" && (KiraLiveAudio.connected || KiraLiveAudio.connecting))) {
         try { recognition.start(); } catch (e) {}
       }
     }, 800);
@@ -2091,7 +2081,11 @@
       clearTimeout(silenceTimer);
 
       // HARD ECHO LOCK: KIRA bolte waqt mic pause rahega taaki khud ki aawaz na sune
-      try { if (recognition && isRecognizing) recognition.abort(); } catch (e) {}
+      micHardMuted = true;
+      clearTimeout(silenceTimer);
+      finalBuf = "";
+      interimBuf = "";
+      try { if (recognition) recognition.abort(); } catch (e) {}
       isThinking = false;
       document.getElementById("statusText").textContent = "SPEAKING...";
 
@@ -2101,6 +2095,8 @@
         ignoreEchoUntil = Date.now() + 300;
         currentSpokenText = "";
         latestTranscript = "";
+        finalBuf = "";
+        interimBuf = "";
         activeAudio = null;
         speechAbortController = null;
         if (isLocked) {
@@ -2109,12 +2105,13 @@
           document.getElementById("statusText").textContent = isDormant ? "STANDBY (HEY KIRA)" : "KIRA ONLINE";
         }
         // Bolna khatam hone ke 480ms baad mic wapas chalu (taaki speaker echo na pakde)
-        ignoreEchoUntil = Date.now() + 450;
+        ignoreEchoUntil = Date.now() + 650;
         setTimeout(() => {
+          micHardMuted = false;
           if (isArmed && !isSpeaking && !isRecognizing && recognition && !(typeof KiraLiveAudio !== "undefined" && (KiraLiveAudio.connected || KiraLiveAudio.connecting))) {
             try { recognition.start(); } catch (e) {}
           }
-        }, 480);
+        }, 700);
       };
 
       const voiceMode = lsGet("kira_voice_mode", "instant");
@@ -2416,10 +2413,13 @@
       try {
         let data = {};
         const directGroqKey = lsGet("kira_direct_groq_key", "").trim();
-        if (directGroqKey && !imgPayload && !directUrl) {
-          const directOut = await callDirectGroq(userMsg);
-          if (directOut) {
-            data = { reply: directOut, engine: "GROQ-DIRECT" };
+        const wantsLiveSearch = /(today|aaj|news|khabar|samachar|weather|mausam|live|score|price|rate|current|latest|abhi|आज|ताज़ा|खबर|समाचार|मौसम)/i.test(String(userMsg));
+        if (directGroqKey && !imgPayload && !directUrl && !wantsLiveSearch) {
+          try {
+            const directOut = await callDirectGroq(userMsg);
+            if (directOut) data = { reply: directOut, engine: "GROQ-DIRECT" };
+          } catch (ge) {
+            // Fall through to worker if direct Groq fails
           }
         }
         if (!data.reply) {
@@ -2453,8 +2453,16 @@
         if (!res.ok) throw new Error("server " + res.status);
 
         try { data = await res.json(); } catch (e) { throw new Error("invalid response"); }
-        if (data && data.engine === "KIRA-CORE" && /main yahin hoon/i.test(String(data.reply || ""))) {
-          data = { error: "Worker ke saare AI engines (Gemini/Groq/NVIDIA) fail ho gaye hain. SYSTEM tab me apni free Groq Key (gsk_...) daalein ya Cloudflare Worker me API keys check karein." };
+        if (data && ((data.engine === "KIRA-CORE" && /main yahin hoon/i.test(String(data.reply || ""))) || data.error)) {
+          if (directGroqKey && !imgPayload) {
+            try {
+              const fbOut = await callDirectGroq(userMsg);
+              if (fbOut) data = { reply: fbOut, engine: "GROQ-DIRECT" };
+            } catch (fe) {}
+          }
+          if (data.engine === "KIRA-CORE" && /main yahin hoon/i.test(String(data.reply || ""))) {
+            data = { error: "Worker ke AI engines respond nahi kar rahe. SYSTEM tab me apni free Groq Key (gsk_...) daalein." };
+          }
         }
         }
 
@@ -2525,7 +2533,7 @@
       } catch (e) {
         clearTimeout(stopTimer);
         if (mySeq !== commandSeq) return;
-        if (e && e.name === "AbortError") return;
+        if (e && e.name === "AbortError") { isThinking = false; const tm = "Yes Boss, server se jawab aane me der ho gayi. Dobara boliye."; document.getElementById("captionBox").textContent = tm; speakFast(tm); return; }
         document.getElementById("statusText").textContent = "KIRA ONLINE";
         const netErr = ensureBossOpener("network issue aa raha hai: " + (e && e.message ? e.message : "unknown"));
         document.getElementById("captionBox").textContent = netErr;
