@@ -716,7 +716,7 @@ ${tasks || "None"}`;
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: contentsPayload, generationConfig: { maxOutputTokens: tokenCap } }),
+        body: JSON.stringify(Object.assign({ contents: contentsPayload, generationConfig: { maxOutputTokens: tokenCap } }, !cleanB64 ? { tools: [{ google_search: {} }] } : {})),
         signal: AbortSignal.timeout(10000)
       }
     );
@@ -744,7 +744,7 @@ ${tasks || "None"}`;
   };
 
   const COMPLEX_WORDS = ["code", "program", "logic", "explain", "math", "solve", "plan", "strategy", "project", "script"];
-  const isComplex = Boolean(imageBase64 || targetUrl || COMPLEX_WORDS.some(w => promptLower.includes(w)));
+  const isComplex = Boolean(imageBase64 || targetUrl || needsLiveInfo || COMPLEX_WORDS.some(w => promptLower.includes(w)));
   // TASK ROUTING: har engine ka apna kaam.
   //  - chhota sawal  -> NVIDIA + Groq + Gemini (teeno race, 8s cap)
   //  - complex/plan  -> Gemini pehle, phir NVIDIA, Groq, OpenRouter
@@ -867,7 +867,7 @@ async function rawGemini(env, messages, maxTokens, timeout) {
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ parts: [{ text: flatText }] }], generationConfig: { maxOutputTokens: maxTokens } }),
+      body: JSON.stringify({ contents: [{ parts: [{ text: flatText }] }], tools: [{ google_search: {} }], generationConfig: { maxOutputTokens: maxTokens } }),
       signal: AbortSignal.timeout(timeout)
     }
   );
