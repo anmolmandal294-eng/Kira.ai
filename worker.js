@@ -795,7 +795,7 @@ ${tasks || "None"}`;
   try {
     await env.KIRA_KV.put("last_ai_error", JSON.stringify({ at: Date.now(), errors: engineErrors }));
   } catch (e) {}
-  return json({ reply: "Yes Boss, main yahin hoon. Boliye kya order hai?", engine: "KIRA-CORE" }, 200);
+  return json({ error: "Worker AI keys fail: " + (engineErrors.slice(0, 2).join(" | ") || "No valid API key"), engine: "KIRA-ERR" }, 200);
 }
 
 /* ============================================================
