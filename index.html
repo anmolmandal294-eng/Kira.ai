@@ -734,6 +734,10 @@
     let lastResultsLength = 0;
     // Aakhri word ke baad itna wait, phir hi jawab
     const END_OF_SPEECH_MS = 420;
+    // Password gate: page khulte hi KIRA khud password maangti hai
+    let bootPrompted = false;
+    let passPromptCount = 0;
+    let passPromptTimer = null;
     let voiceEnergy = 0;
     let liveCameraStream = null;
     let currentCamFacing = "environment";
@@ -1281,8 +1285,9 @@
           if (isEchoOfKira(fullText)) return;
           // 3. Abhi soch rahi ho to ek shabd ka shor bhi naya order mana jata hai
           if (!said) return;
+          // MIC FIX: bolte waqt ek shabd bhi turant pakadna hai (echo filter pehle chalta hai)
           const wordCount = said.split(" ").filter(Boolean).length;
-          if (wordCount < (isSpeaking ? 2 : 1)) return;
+          if (wordCount < 1) return;
           bargeIn(said);
           return;
         }
@@ -1291,9 +1296,11 @@
         document.getElementById("statusText").textContent = "CAPTURING...";
         document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(fullText) + "</span>";
 
-        // Aakhri shabd ke baad END_OF_SPEECH_MS tak chup rahe, tab jawab shuru
+        // MIC FIX: adhoora vaakya (interim) ho to zyada wait, taaki beech ka pause
+        // baat ko nahi kaate. Poora final vaakya ho to turant jawab.
         clearTimeout(silenceTimer);
-        silenceTimer = setTimeout(flushSpeech, END_OF_SPEECH_MS);
+        const waitMs = interimBuf ? 900 : (finalBuf ? END_OF_SPEECH_MS : 700);
+        silenceTimer = setTimeout(flushSpeech, waitMs);
       };
 
       recognition.onend = () => {
@@ -1313,7 +1320,7 @@
           if (isArmed && !isRecognizing) {
             try { recognition.start(); } catch (e) {}
           }
-        }, 0);
+        }, 60);
       };
 
       recognition.onerror = (e) => {
@@ -1327,6 +1334,13 @@
           isArmed = false;
           document.getElementById("micStateVal").textContent = "NO MIC";
           document.getElementById("captionBox").textContent = "⚠️ Mic nahi mila. Doosra browser ya device try karein.";
+        } else {
+          // TRANSIENT (no-speech / network / aborted): mic turant wapas chalu
+          setTimeout(() => {
+            if (isArmed && !isRecognizing) {
+              try { recognition.start(); } catch (err) {}
+            }
+          }, 150);
         }
       };
 
@@ -1387,6 +1401,8 @@
         document.getElementById("statusText").textContent = "SAY \"HEY KIRA\"";
       }
       armMic();
+      // Page khulte hi password maango (tap ke baad, kyunki browser pehle sound rokta hai)
+      setTimeout(askPasswordOnBoot, 400);
     }, { passive: true });
     setTimeout(armMic, 200);
 
@@ -1479,6 +1495,7 @@
 
       if (saysStoredPass || fuzzyDefault) {
         isLocked = false;
+        clearTimeout(passPromptTimer);
         syncThemeColors(true);
         document.getElementById("statusText").textContent = "KIRA ONLINE";
         showToast("Access Granted — Welcome Arvind Boss");
@@ -1488,6 +1505,35 @@
         document.getElementById("captionBox").innerHTML = '<span class="user-echo">Heard: "' + escapeHtml(spokenText) + '"</span>❌ Galat password hai. Dobara boliye, password kya hai?';
         speakFast("Galat password hai. Dobara boliye, password kya hai?");
       }
+    }
+
+    // Password gate: page khulte hi KIRA khud password maangti hai (repeat bhi)
+    function askPasswordOnBoot() {
+      if (!isLocked || agentOff) return;
+      if (!bootPrompted) {
+        bootPrompted = true;
+        passPromptCount = 1;
+        document.getElementById("statusText").textContent = "LISTENING PASSWORD...";
+        document.getElementById("captionBox").textContent = "🔒 Password boliye, Boss.";
+        speakFast("Boss, password boliye. Access ke liye apna voice password boliye.");
+      }
+      repeatPasswordPrompt();
+    }
+
+    function repeatPasswordPrompt() {
+      clearTimeout(passPromptTimer);
+      const tick = () => {
+        if (!isLocked) return;
+        if (passPromptCount >= 3) return;
+        if (isSpeaking || isThinking) {
+          passPromptTimer = setTimeout(tick, 4000);
+          return;
+        }
+        passPromptCount++;
+        speakFast("Password boliye Boss.");
+        passPromptTimer = setTimeout(tick, 9000);
+      };
+      passPromptTimer = setTimeout(tick, 9000);
     }
 
     function lockSystem() {
@@ -1522,6 +1568,36 @@
       if (!isDormant) speakFast("Haan Boss, main active hoon.");
     }
 
+    // INSTANT local answers — network gaye bina, turant, human jaisi baat
+    function quickLocalReply(cmd) {
+      const t = normalizeSpeech(cmd);
+      if (!t) return "";
+      if (/^(hi|hello|hey|namaste|namaskar|salaam|नमस्ते|हाय|हैलो)$/.test(t)) {
+        return "Namaste Boss, main yahin hoon. Boliye kya karna hai?";
+      }
+      if (/(kaise ho|kaisi ho|kya haal|how are you|कैसे हो|कैसी हो)/.test(t)) {
+        return "Main badhiya hoon Boss. Aap bataiye, kaise hain?";
+      }
+      if (/(thank you|thanks|shukriya|dhanyavad|थैंक|शुक्रिया|धन्यवाद)/.test(t)) {
+        return "Koi baat nahi Boss. Aur kuch chahiye to boliye.";
+      }
+      if (/(time kya|kitne baje|samay kya|what time|टाइम क्या|कितने बजे|समय क्या)/.test(t)) {
+        const now = new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
+        return "Abhi " + now + " baje hain Boss.";
+      }
+      if (/(date kya|aaj kya tarikh|aaj ka din|what date|तारीख|आज कौन सा दिन)/.test(t)) {
+        const d = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long" });
+        return "Aaj " + d + " hai Boss.";
+      }
+      if (/(tum kaun ho|who are you|tumhara naam|तुम कौन|आप कौन)/.test(t)) {
+        return "Main KIRA hoon Boss, aapki personal assistant. Boliye kya karna hai?";
+      }
+      if (/^(ok|okay|theek hai|thik hai|acha|achha|हाँ|हां|ठीक)$/.test(t)) {
+        return "Theek hai Boss.";
+      }
+      return "";
+    }
+
     function processImmediateCommand(cmd) {
       if (/^(stop|ruko|chup|band\s*karo|quiet|silence|रुको|चुप)$/i.test(cmd)) {
         interruptSpeechImmediately();
@@ -1551,6 +1627,14 @@
       }
       if (liveCameraStream && /(dekho\s*kya\s*hai|scan\s*karo|what\s*is\s*this|read\s*this|capture|photo\s*lo|देखो\s*क्या\s*है)/i.test(cmd)) {
         scanLiveCameraFrame(cmd);
+        return;
+      }
+
+      // INSTANT local answer (0 second latency)
+      const quick = quickLocalReply(cmd);
+      if (quick) {
+        document.getElementById("captionBox").textContent = quick;
+        speakFast(quick);
         return;
       }
 
@@ -1622,15 +1706,24 @@
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(String(text).slice(0, 320));
       const voices = speechSynthesis.getVoices();
+      // VOICE LOCK: pehli baar jo female voice mili wahi hamesha. System badle to aawaaz nahi badalti.
+      const savedVoice = lsGet("kira_device_voice", "");
       const preferredFemale =
+        (savedVoice ? voices.find(v => v.name === savedVoice) : null) ||
         voices.find(v => /hi-IN/i.test(v.lang) && /female|swara|kalpana|lekha|google/i.test(v.name)) ||
         voices.find(v => /en-IN/i.test(v.lang) && /female|neerja|heera|veena|google/i.test(v.name)) ||
         voices.find(v => /hi-IN|en-IN/i.test(v.lang)) ||
         voices[0];
-      if (preferredFemale) u.voice = preferredFemale;
-      u.lang = "hi-IN";
-      u.pitch = 1.08;
-      u.rate = 1.04;
+      if (preferredFemale) {
+        u.voice = preferredFemale;
+        // Sirf Hindi/Indian female voice ko lock karo, warna phone default badal jata hai
+        if (!savedVoice && preferredFemale.name && /hi-IN|en-IN/i.test(preferredFemale.lang)) {
+          lsSet("kira_device_voice", preferredFemale.name);
+        }
+      }
+      u.lang = preferredFemale && preferredFemale.lang ? preferredFemale.lang : "hi-IN";
+      u.pitch = 1;
+      u.rate = 1;
       currentSpokenText = String(text || "");
 
       // FIX: onend kabhi na aaye to bhi mic wapas chalu ho jata hai
@@ -1687,7 +1780,8 @@
         return;
       }
 
-      const savedColabUrl = lsGet("kira_colab_url", "");
+      // VOICE LOCK: aawaaz hamesha ek hi. Clone sirf tab, jab Boss khud 'clone' mode chune.
+      const savedColabUrl = voiceMode === "clone" ? lsGet("kira_colab_url", "") : "";
       const savedColabKey = lsGet("kira_colab_key", "sk-my-secret-agent-key-123");
 
       try {
