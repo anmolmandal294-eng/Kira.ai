@@ -1,18 +1,25 @@
 {
-  "id": "/Kira.ai/",
-  "name": "KIRA Neural OS",
+  "name": "KIRA — Neural OS",
   "short_name": "KIRA",
-  "start_url": "/Kira.ai/index.html",
-  "scope": "/Kira.ai/",
-  "display": "standalone",
+  "description": "KIRA voice HUD: calendar, schedule, calls, alarms.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "portrait",
   "background_color": "#030407",
   "theme_color": "#030407",
   "icons": [
     {
-      "src": "https://cdn-icons-png.flaticon.com/512/4712/4712035.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
     }
   ]
 }
