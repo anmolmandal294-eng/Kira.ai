@@ -561,7 +561,7 @@
       <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
     </div>
     <div id="captionBox" class="caption-panel" onclick="handleCoreTap()">
-      🔒 Ek baar beech ke Arc-Core par tap karein — mic turant active hoga aur KIRA password poochegi.
+      🔒 Beech ke Arc-Core par tap karein — KIRA password poochegi. Boliye "Arvind Boss".
     </div>
   </div>
 
@@ -671,7 +671,8 @@
     let isRecognizing = false;
     let isDormant = false;
     let isSpeaking = false;
-    let speechStartedAt = 0;
+    let speakingSince = 0;
+    let ignoreEchoUntil = 0;
     let currentLang = "hi-IN";
     let recognition = null;
     let activeAudio = null;
@@ -680,22 +681,38 @@
     let pendingImageBase64 = "";
     let silenceTimer = null;
     let latestTranscript = "";
-    let lastProcessedStamp = 0;
+    let lastHandledText = "";
+    let lastHandledAt = 0;
     let voiceEnergy = 0;
     let liveCameraStream = null;
     let currentCamFacing = "environment";
     let liveBatterySummary = "Battery: Optimal";
     let liveWeatherSummary = "Weather: Syncing";
-    let chatHistory = JSON.parse(localStorage.getItem("kira_chat_hist") || "[]");
+
+    // FIX: corrupted localStorage must never break the whole app
+    let chatHistory = [];
+    try {
+      const stored = JSON.parse(localStorage.getItem("kira_chat_hist") || "[]");
+      if (Array.isArray(stored)) chatHistory = stored;
+    } catch (e) {
+      chatHistory = [];
+    }
+
+    function lsGet(key, fallback) {
+      try { return localStorage.getItem(key) ?? fallback; } catch (e) { return fallback; }
+    }
+    function lsSet(key, value) {
+      try { localStorage.setItem(key, value); return true; } catch (e) { return false; }
+    }
 
     const DEFAULT_PROJECTS = "KIRA Neural Core: 99\nGameWise PWA: 90";
 
     function getVoicePassword() {
-      return (localStorage.getItem("kira_voice_pass") || "arvind boss").toLowerCase().trim();
+      return String(lsGet("kira_voice_pass", "arvind boss") || "arvind boss").toLowerCase().trim();
     }
 
     function ensureBossOpener(text) {
-      const clean = (text || "").trim();
+      const clean = String(text == null ? "" : text).trim();
       if (!clean) return "Yes Boss.";
       if (/^(yes\s*boss|haan\s*boss|ji\s*boss|हाँ\s*बॉस|यस\s*बॉस)/i.test(clean)) return clean;
       return "Yes Boss, " + clean;
@@ -716,8 +733,12 @@
     setInterval(updateClock, 10000);
 
     async function initBatteryTelemetry() {
+      const batVal = document.getElementById("batVal");
+      const batFill = document.getElementById("batFill");
       if (!("getBattery" in navigator)) {
-        document.getElementById("batVal").textContent = "96%";
+        // FIX: battery bar ab fallback me bhi sahi dikhta hai
+        batVal.textContent = "96%";
+        batFill.style.width = "96%";
         return;
       }
       try {
@@ -725,31 +746,36 @@
         const syncBat = () => {
           const pct = Math.round(bat.level * 100);
           const mode = bat.charging ? "CHARGING" : "ACTIVE";
-          document.getElementById("batVal").textContent = `${pct}%`;
-          document.getElementById("batFill").style.width = `${pct}%`;
-          liveBatterySummary = `Battery: ${pct}% (${mode})`;
+          batVal.textContent = pct + "%";
+          batFill.style.width = pct + "%";
+          liveBatterySummary = "Battery: " + pct + "% (" + mode + ")";
         };
         syncBat();
         bat.addEventListener("levelchange", syncBat);
         bat.addEventListener("chargingchange", syncBat);
-      } catch {}
+      } catch (e) {
+        batVal.textContent = "96%";
+        batFill.style.width = "96%";
+      }
     }
 
     async function initWeatherTelemetry() {
       const loadWeather = async (lat, lon, label) => {
         try {
           const res = await fetch(
-            `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m`
+            "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon + "&current=temperature_2m,relative_humidity_2m,wind_speed_10m"
           );
+          if (!res.ok) return;
           const data = await res.json();
           const cur = data.current;
+          if (!cur) return;
           const temp = Math.round(cur.temperature_2m);
           const hum = cur.relative_humidity_2m;
           document.getElementById("weatherLoc").textContent = label;
-          document.getElementById("weatherVal").textContent = `${temp}°C · ${hum}%`;
-          document.getElementById("weatherFill").style.width = `${Math.min(100, Math.max(15, temp * 2.2))}%`;
-          liveWeatherSummary = `${label} Weather: ${temp}°C, Humidity ${hum}%, Wind ${cur.wind_speed_10m} km/h`;
-        } catch {}
+          document.getElementById("weatherVal").textContent = temp + "°C · " + hum + "%";
+          document.getElementById("weatherFill").style.width = Math.min(100, Math.max(15, temp * 2.2)) + "%";
+          liveWeatherSummary = label + " Weather: " + temp + "°C, Humidity " + hum + "%, Wind " + cur.wind_speed_10m + " km/h";
+        } catch (e) {}
       };
 
       loadWeather(24.18, 86.30, "JHARKHAND");
@@ -763,7 +789,7 @@
     }
 
     function renderProjectBars() {
-      const raw = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
+      const raw = lsGet("kira_projects", DEFAULT_PROJECTS) || DEFAULT_PROJECTS;
       const lines = raw.split("\n").map(l => l.trim()).filter(Boolean).slice(0, 3);
       const container = document.getElementById("projectWingList");
       container.innerHTML = "";
@@ -788,21 +814,21 @@
     }
 
     function updateSingleProject(projName, pct) {
-      const raw = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
+      const raw = lsGet("kira_projects", DEFAULT_PROJECTS) || DEFAULT_PROJECTS;
       const lines = raw.split("\n").map(l => l.trim()).filter(Boolean);
       let found = false;
       const updated = lines.map(line => {
-        const [k] = line.split(":");
-        if (k && k.trim().toLowerCase().includes(projName.toLowerCase())) {
+        const k = line.split(":")[0];
+        if (k && k.trim().toLowerCase().includes(String(projName).toLowerCase())) {
           found = true;
-          return `${k.trim()}: ${pct}`;
+          return k.trim() + ": " + pct;
         }
         return line;
       });
-      if (!found) updated.push(`${projName}: ${pct}`);
-      localStorage.setItem("kira_projects", updated.join("\n"));
+      if (!found) updated.push(projName + ": " + pct);
+      lsSet("kira_projects", updated.join("\n"));
       renderProjectBars();
-      showToast(`${projName} -> ${pct}%`);
+      showToast(projName + " -> " + pct + "%");
     }
 
     initBatteryTelemetry();
@@ -810,15 +836,15 @@
     renderProjectBars();
 
     /* ============================================================
-       2. REAL BARGE-IN INTERRUPT ENGINE
+       2. ECHO-SAFE SPEECH INTERRUPT ENGINE
        ============================================================ */
     function interruptSpeechImmediately() {
       if (speechAbortController) {
-        try { speechAbortController.abort(); } catch {}
+        try { speechAbortController.abort(); } catch (e) {}
         speechAbortController = null;
       }
       if (activeAudio) {
-        activeAudio.pause();
+        try { activeAudio.pause(); } catch (e) {}
         activeAudio.src = "";
         activeAudio = null;
       }
@@ -826,6 +852,10 @@
         speechSynthesis.cancel();
       }
       isSpeaking = false;
+      speakingSince = 0;
+      ignoreEchoUntil = 0;
+      latestTranscript = "";
+      clearTimeout(silenceTimer);
       voiceEnergy = 0.85;
       document.getElementById("statusText").textContent = isLocked ? "LISTENING PASSWORD..." : "LISTENING BOSS...";
     }
@@ -833,7 +863,9 @@
     /* ============================================================
        3. VOICE-CONTROLLED LIVE TACTICAL CAMERA ENGINE
        ============================================================ */
-    async function startLiveCamera(facing = "environment", announce = true) {
+    async function startLiveCamera(facing, announce) {
+      facing = facing || "environment";
+      if (announce === undefined) announce = true;
       currentCamFacing = facing;
       try {
         if (liveCameraStream) {
@@ -856,14 +888,15 @@
           document.getElementById("captionBox").textContent = msg;
           speakFast(msg);
         }
-      } catch {
+      } catch (e) {
         const errMsg = "Yes Boss, camera permission allow kijiye taaki camera khul sake.";
         document.getElementById("captionBox").textContent = errMsg;
         speakFast(errMsg);
       }
     }
 
-    function stopLiveCamera(announce = true) {
+    function stopLiveCamera(announce) {
+      if (announce === undefined) announce = true;
       if (liveCameraStream) {
         liveCameraStream.getTracks().forEach(t => t.stop());
         liveCameraStream = null;
@@ -889,11 +922,15 @@
       }
       const videoEl = document.getElementById("liveVideo");
       const snap = document.getElementById("snapCanvas");
-      snap.width = videoEl.videoWidth || 640;
-      snap.height = videoEl.videoHeight || 480;
+      // FIX: snapshot ko 960px tak chhota kiya, warna worker payload bahut bada ho jata tha
+      const srcW = videoEl.videoWidth || 640;
+      const srcH = videoEl.videoHeight || 480;
+      const scale = Math.min(1, 960 / Math.max(srcW, srcH));
+      snap.width = Math.round(srcW * scale);
+      snap.height = Math.round(srcH * scale);
       const sctx = snap.getContext("2d");
       sctx.drawImage(videoEl, 0, 0, snap.width, snap.height);
-      pendingImageBase64 = snap.toDataURL("image/jpeg", 0.78);
+      pendingImageBase64 = snap.toDataURL("image/jpeg", 0.7);
       showToast("Optical Frame Captured");
       executeAgentCommand(customPrompt || "Yes Boss, is camera frame ko scan karke batao kya dikh raha hai.");
     }
@@ -901,67 +938,91 @@
     /* ============================================================
        4. THREE.JS 3D WEBGL CORE & WAVEFORM ANIMATOR
        ============================================================ */
-    const webglContainer = document.getElementById("webgl-layer");
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
-    camera.position.z = 5.4;
+    let renderer = null;
+    let sceneRef = null;
+    let cameraRef = null;
+    let coreMesh = null;
+    let coreMat = null;
+    let innerSphere = null;
+    let gyroRing1 = null;
+    let gyroRing2 = null;
+    let particleCloud = null;
 
-    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    webglContainer.appendChild(renderer.domElement);
+    // FIX: agar THREE.js CDN block ho jaye to app dead nahi hota
+    (function initWebGLCore() {
+      if (typeof THREE === "undefined") {
+        console.warn("THREE.js load nahi hua. HUD bina 3D core ke chalega.");
+        return;
+      }
+      try {
+        const webglContainer = document.getElementById("webgl-layer");
+        sceneRef = new THREE.Scene();
+        cameraRef = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+        cameraRef.position.z = 5.4;
 
-    const coreGeo = new THREE.IcosahedronGeometry(0.95, 2);
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xff3b30,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.52
-    });
-    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
-    coreMesh.position.y = -0.24;
-    scene.add(coreMesh);
+        renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        webglContainer.appendChild(renderer.domElement);
 
-    const innerSphere = new THREE.Mesh(
-      new THREE.SphereGeometry(0.45, 24, 24),
-      new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.28 })
-    );
-    innerSphere.position.y = -0.24;
-    scene.add(innerSphere);
+        coreMat = new THREE.MeshBasicMaterial({
+          color: 0xff3b30,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.52
+        });
+        coreMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.95, 2), coreMat);
+        coreMesh.position.y = -0.24;
+        sceneRef.add(coreMesh);
 
-    const gyroRing1 = new THREE.Mesh(
-      new THREE.TorusGeometry(1.38, 0.02, 16, 90),
-      new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, opacity: 0.72 })
-    );
-    gyroRing1.position.y = -0.24;
-    gyroRing1.rotation.x = 1.1;
-    scene.add(gyroRing1);
+        innerSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(0.45, 24, 24),
+          new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.28 })
+        );
+        innerSphere.position.y = -0.24;
+        sceneRef.add(innerSphere);
 
-    const gyroRing2 = new THREE.Mesh(
-      new THREE.TorusGeometry(1.64, 0.014, 16, 90),
-      new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.62 })
-    );
-    gyroRing2.position.y = -0.24;
-    gyroRing2.rotation.y = 0.85;
-    scene.add(gyroRing2);
+        gyroRing1 = new THREE.Mesh(
+          new THREE.TorusGeometry(1.38, 0.02, 16, 90),
+          new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, opacity: 0.72 })
+        );
+        gyroRing1.position.y = -0.24;
+        gyroRing1.rotation.x = 1.1;
+        sceneRef.add(gyroRing1);
 
-    const pCount = 280;
-    const pGeo = new THREE.BufferGeometry();
-    const pPos = new Float32Array(pCount * 3);
-    for (let i = 0; i < pCount * 3; i++) {
-      pPos[i] = (Math.random() - 0.5) * 4.6;
-    }
-    pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
-    const pMat = new THREE.PointsMaterial({ color: 0xffb703, size: 0.034, transparent: true, opacity: 0.78 });
-    const particleCloud = new THREE.Points(pGeo, pMat);
-    particleCloud.position.y = -0.24;
-    scene.add(particleCloud);
+        gyroRing2 = new THREE.Mesh(
+          new THREE.TorusGeometry(1.64, 0.014, 16, 90),
+          new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.62 })
+        );
+        gyroRing2.position.y = -0.24;
+        gyroRing2.rotation.y = 0.85;
+        sceneRef.add(gyroRing2);
 
-    window.addEventListener("resize", () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
+        const pCount = 280;
+        const pGeo = new THREE.BufferGeometry();
+        const pPos = new Float32Array(pCount * 3);
+        for (let i = 0; i < pCount * 3; i++) {
+          pPos[i] = (Math.random() - 0.5) * 4.6;
+        }
+        pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+        particleCloud = new THREE.Points(
+          pGeo,
+          new THREE.PointsMaterial({ color: 0xffb703, size: 0.034, transparent: true, opacity: 0.78 })
+        );
+        particleCloud.position.y = -0.24;
+        sceneRef.add(particleCloud);
+
+        window.addEventListener("resize", () => {
+          if (!renderer || !cameraRef) return;
+          cameraRef.aspect = window.innerWidth / window.innerHeight;
+          cameraRef.updateProjectionMatrix();
+          renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+      } catch (e) {
+        console.warn("WebGL init fail:", e);
+        renderer = null;
+      }
+    })();
 
     const waveElements = document.querySelectorAll(".wave-bar");
 
@@ -971,39 +1032,46 @@
       voiceEnergy += (target - voiceEnergy) * 0.22;
       if (!isSpeaking && !isDormant) voiceEnergy *= 0.88;
 
-      const s = 1 + voiceEnergy * 0.24;
-      coreMesh.rotation.y += isDormant ? 0.002 : 0.008 + voiceEnergy * 0.03;
-      coreMesh.rotation.x += 0.003;
-      coreMesh.scale.set(s, s, s);
-      innerSphere.scale.set(1 + voiceEnergy * 0.4, 1 + voiceEnergy * 0.4, 1 + voiceEnergy * 0.4);
-
-      gyroRing1.rotation.z += 0.011;
-      gyroRing1.rotation.y += 0.005;
-      gyroRing2.rotation.x -= 0.009;
-      gyroRing2.rotation.z -= 0.006;
-      particleCloud.rotation.y -= 0.0025;
-
       const now = Date.now() * 0.014;
       waveElements.forEach((bar, idx) => {
         const wave = Math.abs(Math.sin(now + idx * 0.65));
         const h = Math.max(3, Math.round(3 + wave * voiceEnergy * 14));
-        bar.style.height = `${h}px`;
+        bar.style.height = h + "px";
       });
 
-      renderer.render(scene, camera);
+      if (!renderer || !coreMesh) return;
+
+      const s = 1 + voiceEnergy * 0.24;
+      coreMesh.rotation.y += isDormant ? 0.002 : 0.008 + voiceEnergy * 0.03;
+      coreMesh.rotation.x += 0.003;
+      coreMesh.scale.set(s, s, s);
+      if (innerSphere) innerSphere.scale.set(1 + voiceEnergy * 0.4, 1 + voiceEnergy * 0.4, 1 + voiceEnergy * 0.4);
+
+      if (gyroRing1) {
+        gyroRing1.rotation.z += 0.011;
+        gyroRing1.rotation.y += 0.005;
+      }
+      if (gyroRing2) {
+        gyroRing2.rotation.x -= 0.009;
+        gyroRing2.rotation.z -= 0.006;
+      }
+      if (particleCloud) particleCloud.rotation.y -= 0.0025;
+
+      renderer.render(sceneRef, cameraRef);
     }
     animateCore();
 
     function syncThemeColors(unlockedState) {
       document.body.classList.toggle("unlocked", unlockedState);
       const hex = unlockedState ? 0xffb703 : 0xff3b30;
-      coreMat.color.setHex(hex);
-      innerSphere.material.color.setHex(hex);
-      document.getElementById("auraStop1").setAttribute("stop-color", unlockedState ? "#FFB703" : "#FF3B30");
+      if (coreMat) coreMat.color.setHex(hex);
+      if (innerSphere) innerSphere.material.color.setHex(hex);
+      const aura = document.getElementById("auraStop1");
+      if (aura) aura.setAttribute("stop-color", unlockedState ? "#FFB703" : "#FF3B30");
     }
 
     /* ============================================================
-       5. EXCLUSIVE MIC ENGINE (ZERO HARDWARE CONFLICT + AUTO-REVIVE)
+       5. ECHO-FREE EXCLUSIVE MIC ENGINE (ZERO SPEAKER SELF-LOOP)
        ============================================================ */
     function handleCoreTap() {
       interruptSpeechImmediately();
@@ -1011,7 +1079,7 @@
       if (!isArmed) {
         initExclusiveMicEngine();
       } else if (!isRecognizing && recognition) {
-        try { recognition.start(); } catch {}
+        try { recognition.start(); } catch (e) {}
       }
 
       if (isLocked) {
@@ -1033,13 +1101,19 @@
     function initExclusiveMicEngine() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SR) {
-        document.getElementById("captionBox").textContent = "⚠️ Browser speech recognition supported nahi hai.";
+        document.getElementById("captionBox").textContent = "⚠️ Browser speech recognition supported nahi hai. Chrome use karein.";
         return;
       }
       if (isArmed) return;
 
+      try {
+        recognition = new SR();
+      } catch (e) {
+        document.getElementById("captionBox").textContent = "⚠️ Mic engine start nahi hua. Page reload karke dobara try karein.";
+        return;
+      }
+
       isArmed = true;
-      recognition = new SR();
       recognition.lang = currentLang;
       recognition.continuous = true;
       recognition.interimResults = true;
@@ -1060,25 +1134,27 @@
         const transcript = (res[0].transcript || "").trim();
         if (!transcript) return;
 
-        // Real Barge-In: If KIRA is speaking and Boss speaks -> cut KIRA's voice immediately
-        if (isSpeaking && Date.now() - speechStartedAt > 400) {
-          interruptSpeechImmediately();
+        // STRICT ANTI-ECHO SHIELD: Never process KIRA's own speaker output!
+        if (isSpeaking || Date.now() < ignoreEchoUntil) {
+          if (/^(stop|ruko|chup|रुको|चुप)$/i.test(transcript)) {
+            interruptSpeechImmediately();
+          }
+          return;
         }
 
         latestTranscript = transcript;
         voiceEnergy = 0.85;
 
         if (isLocked) {
-          document.getElementById("captionBox").innerHTML = `<span class="user-echo">🎤 Verifying: ${escapeHtml(transcript)}</span>`;
+          document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 Verifying: ' + escapeHtml(transcript) + "</span>";
         } else if (!isDormant) {
           const preview = transcript.replace(/^(hey\s*kira|hi\s*kira|kira|कीरा)[,\s]*/gi, "").trim();
           if (preview) {
             document.getElementById("statusText").textContent = "CAPTURING...";
-            document.getElementById("captionBox").innerHTML = `<span class="user-echo">🎤 ${escapeHtml(preview)}</span>`;
+            document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(preview) + "</span>";
           }
         }
 
-        // Fire immediately when browser marks phrase final
         if (res.isFinal) {
           clearTimeout(silenceTimer);
           const toRun = latestTranscript;
@@ -1087,70 +1163,92 @@
           return;
         }
 
-        // Fast 320ms silence trigger so soft or loud speech executes right after finishing
         clearTimeout(silenceTimer);
         silenceTimer = setTimeout(() => {
-          if (latestTranscript) {
+          if (latestTranscript && !isSpeaking && Date.now() >= ignoreEchoUntil) {
             const toRun = latestTranscript;
             latestTranscript = "";
             handleCapturedSpeech(toRun);
           }
-        }, 320);
+        }, 350);
       };
 
       recognition.onend = () => {
         isRecognizing = false;
         document.body.classList.remove("mic-live");
-        document.getElementById("micStateVal").textContent = "RECONNECTING";
+        document.getElementById("micStateVal").textContent = "STANDBY";
         document.getElementById("micLevelBar").style.width = "30%";
-        if (isArmed) {
+        // Only restart mic after KIRA finishes speaking so speaker echo never enters buffer
+        if (isArmed && !isSpeaking) {
           setTimeout(() => {
-            try { recognition.start(); } catch {}
-          }, 120);
+            if (!isSpeaking && !isRecognizing) {
+              try { recognition.start(); } catch (e) {}
+            }
+          }, 150);
         }
       };
 
       recognition.onerror = (e) => {
         isRecognizing = false;
         document.body.classList.remove("mic-live");
-        if (e.error === "not-allowed") {
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
           isArmed = false;
           document.getElementById("micStateVal").textContent = "BLOCKED";
           document.getElementById("captionBox").textContent = "❌ Mic permission blocked hai. Chrome settings mein Microphone Allow karke core par tap karein.";
         }
       };
 
-      try { recognition.start(); } catch {}
+      try { recognition.start(); } catch (e) {}
     }
 
-    // Watchdog: Keeps mic alive 24/7 even if Android OS pauses speech service
+    // Watchdog: keeps mic alive, and releases a stuck SPEAKING state
     setInterval(() => {
-      if (isArmed && !isRecognizing && recognition) {
-        try { recognition.start(); } catch {}
+      if (isSpeaking && speakingSince && Date.now() - speakingSince > 30000) {
+        // FIX: agar audio event kabhi na aaye to mic hamesha ke liye band nahi rehta
+        try { speechSynthesis.cancel(); } catch (e) {}
+        if (activeAudio) { try { activeAudio.pause(); } catch (e) {} activeAudio = null; }
+        isSpeaking = false;
+        speakingSince = 0;
+        ignoreEchoUntil = Date.now() + 500;
       }
-    }, 1500);
+      if (isArmed && !isRecognizing && !isSpeaking && Date.now() >= ignoreEchoUntil && recognition) {
+        try { recognition.start(); } catch (e) {}
+      }
+    }, 1000);
 
-    // Auto-start attempt on load + guaranteed start on first touch anywhere
-    window.addEventListener("load", () => {
-      initExclusiveMicEngine();
-    });
-    document.addEventListener("touchstart", () => {
+    window.addEventListener("pagehide", () => stopLiveCamera(false));
+
+    // FIX: mic sirf pehle user tap ke baad start hota hai (warna Chrome "not-allowed" error dikhata tha)
+    document.addEventListener("pointerdown", () => {
       if (!isArmed) initExclusiveMicEngine();
-      else if (!isRecognizing && recognition) { try { recognition.start(); } catch {} }
     }, { once: true });
 
     /* ============================================================
-       6. SPEECH ROUTER (PASSWORD + WAKE + CAMERA + INSTANT REPLY)
+       6. SPEECH ROUTER (FUZZY PASSWORD + WAKE + CAMERA + INSTANT REPLY)
        ============================================================ */
-    function handleCapturedSpeech(rawText) {
-      const now = Date.now();
-      if (now - lastProcessedStamp < 450) return;
-      const cleanedFull = rawText.replace(/\s+/g, " ").trim();
-      if (!cleanedFull || cleanedFull.length < 2) return;
-      lastProcessedStamp = now;
+    function normalizeSpeech(value) {
+      return String(value == null ? "" : value)
+        .toLowerCase()
+        .replace(/[^a-z0-9\s\u0900-\u097F]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
 
-      // Flush recognition buffer cleanly after capturing exact phrase so zero extra noise attaches
-      try { recognition.stop(); } catch {}
+    function handleCapturedSpeech(rawText) {
+      if (isSpeaking || Date.now() < ignoreEchoUntil) return;
+
+      const cleanedFull = String(rawText || "").replace(/\s+/g, " ").trim();
+      if (!cleanedFull || cleanedFull.length < 2) return;
+
+      // FIX: same phrase ko 1.5s ke andar dobara process nahi karte,
+      // par naya command kabhi drop nahi hota (pehle 500ms throttle command kha jata tha)
+      const now = Date.now();
+      if (cleanedFull === lastHandledText && now - lastHandledAt < 1500) return;
+      lastHandledText = cleanedFull;
+      lastHandledAt = now;
+
+      // Flush recognition buffer cleanly after capturing exact phrase
+      try { if (recognition) recognition.stop(); } catch (e) {}
 
       // 1. LOCKED -> CHECK SPOKEN PASSWORD
       if (isLocked) {
@@ -1182,7 +1280,6 @@
         return;
       }
 
-      // Strip optional wake prefix so only exact command goes forward
       const exactCommand = cleanedFull.replace(/^(hey\s*kira|hi\s*kira|hello\s*kira|kira|कीरा)[,\s]*/gi, "").trim();
       if (exactCommand.length >= 2) {
         processImmediateCommand(exactCommand);
@@ -1190,14 +1287,19 @@
     }
 
     function verifySpokenPassword(spokenText) {
-      const targetPass = getVoicePassword();
-      const cleaned = spokenText.toLowerCase().replace(/[^a-z0-9\s\u0900-\u097F]/g, "").trim();
+      const targetPass = normalizeSpeech(getVoicePassword());
+      const cleaned = normalizeSpeech(spokenText);
+      const compact = v => v.replace(/\s+/g, "");
+      const targetCompact = compact(targetPass) || "arvindboss";
 
-      if (
-        cleaned.includes(targetPass) ||
-        (cleaned.includes("arvind") && cleaned.includes("boss")) ||
-        (cleaned.includes("अरविंद") && cleaned.includes("बॉस"))
-      ) {
+      // FIX: password check ab saved password par based hai, hardcoded naam par nahi
+      const saysStoredPass = compact(cleaned).includes(targetCompact);
+      const isDefaultPass = targetCompact === "arvindboss";
+      const fuzzyDefault = isDefaultPass &&
+        /(arvind|aravind|अरविंद|अरविन्द)/i.test(cleaned) &&
+        /(boss|bose|bus|बॉस|बस|बोस)/i.test(cleaned);
+
+      if (saysStoredPass || fuzzyDefault) {
         isLocked = false;
         syncThemeColors(true);
         document.getElementById("statusText").textContent = "KIRA ONLINE";
@@ -1205,7 +1307,7 @@
         playWelcomeGreeting();
       } else {
         voiceEnergy = 0.45;
-        document.getElementById("captionBox").innerHTML = `<span class="user-echo">Heard: "${escapeHtml(spokenText)}"</span>❌ Galat password hai. Dobara boliye, password kya hai?`;
+        document.getElementById("captionBox").innerHTML = '<span class="user-echo">Heard: "' + escapeHtml(spokenText) + '"</span>❌ Galat password hai. Dobara boliye, password kya hai?';
         speakFast("Galat password hai. Dobara boliye, password kya hai?");
       }
     }
@@ -1224,10 +1326,10 @@
 
     function setDormant(sleep) {
       if (isLocked) return;
-      isDormant = sleep;
-      document.body.classList.toggle("state-dormant", sleep);
-      document.getElementById("statusText").textContent = sleep ? "STANDBY (HEY KIRA)" : "KIRA ONLINE";
-      if (sleep) {
+      isDormant = !!sleep;
+      document.body.classList.toggle("state-dormant", isDormant);
+      document.getElementById("statusText").textContent = isDormant ? "STANDBY (HEY KIRA)" : "KIRA ONLINE";
+      if (isDormant) {
         interruptSpeechImmediately();
         document.getElementById("captionBox").textContent = 'Standby mode. Boliye "Hey Kira" ya "Kira" — turant active ho jaungi.';
       }
@@ -1278,22 +1380,21 @@
     }
 
     /* ============================================================
-       7. PROFESSIONAL FEMALE VOICE PLAYER
+       7. PROFESSIONAL FEMALE VOICE PLAYER (WITH ECHO LOCK)
        ============================================================ */
     function testGirlVoice() {
       speakFast("Yes Boss, meri aawaaz ab ekdum clear aur professional hai. Boliye aaj kya kaam karna hai?");
     }
 
     function saveCustomWelcomeAudio(input) {
-      const file = input.files[0];
+      const file = input.files && input.files[0];
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
-        try {
-          localStorage.setItem("kira_custom_welcome_audio", reader.result);
+        if (lsSet("kira_custom_welcome_audio", reader.result)) {
           document.getElementById("customAudioStatus").textContent = "✅ Saved: " + file.name;
           showToast("Custom Audio Saved!");
-        } catch {
+        } else {
           document.getElementById("customAudioStatus").textContent = "⚠️ File badi hai (3-10s MP3 chunein).";
         }
       };
@@ -1301,27 +1402,36 @@
     }
 
     function playWelcomeGreeting() {
-      const customAudioData = localStorage.getItem("kira_custom_welcome_audio");
+      const customAudioData = lsGet("kira_custom_welcome_audio", "");
       const welcomeText = "Yes Boss, access granted. Welcome back Arvind Boss, main sun rahi hoon.";
       document.getElementById("captionBox").textContent = welcomeText;
 
       if (customAudioData) {
         interruptSpeechImmediately();
         isSpeaking = true;
-        speechStartedAt = Date.now();
+        speakingSince = Date.now();
+        try { if (recognition) recognition.stop(); } catch (e) {}
         document.getElementById("statusText").textContent = "SPEAKING...";
         activeAudio = new Audio(customAudioData);
         activeAudio.onended = () => {
           isSpeaking = false;
+          speakingSince = 0;
+          ignoreEchoUntil = Date.now() + 700;
           activeAudio = null;
           document.getElementById("statusText").textContent = "KIRA ONLINE";
         };
         activeAudio.onerror = () => {
           isSpeaking = false;
+          speakingSince = 0;
           activeAudio = null;
           speakFast(welcomeText);
         };
-        activeAudio.play().catch(() => speakFast(welcomeText));
+        activeAudio.play().catch(() => {
+          isSpeaking = false;
+          speakingSince = 0;
+          activeAudio = null;
+          speakFast(welcomeText);
+        });
       } else {
         speakFast(welcomeText);
       }
@@ -1330,7 +1440,7 @@
     function speakWithDeviceFemale(text, onDone) {
       if (!("speechSynthesis" in window)) return onDone();
       speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text.slice(0, 320));
+      const u = new SpeechSynthesisUtterance(String(text).slice(0, 320));
       const voices = speechSynthesis.getVoices();
       const preferredFemale =
         voices.find(v => /hi-IN/i.test(v.lang) && /female|swara|kalpana|lekha|google/i.test(v.name)) ||
@@ -1341,19 +1451,38 @@
       u.lang = "hi-IN";
       u.pitch = 1.08;
       u.rate = 1.04;
-      u.onend = onDone;
-      u.onerror = onDone;
+
+      // FIX: onend kabhi na aaye to bhi mic wapas chalu ho jata hai
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(safety);
+        onDone();
+      };
+      const safety = setTimeout(finish, Math.min(30000, text.length * 160 + 3000));
+      u.onend = finish;
+      u.onerror = finish;
       speechSynthesis.speak(u);
     }
 
     async function speakFast(text) {
+      const message = String(text == null ? "" : text);
       interruptSpeechImmediately();
       isSpeaking = true;
-      speechStartedAt = Date.now();
+      speakingSince = Date.now();
+      latestTranscript = "";
+      clearTimeout(silenceTimer);
+
+      // Pause mic while KIRA speaks so she never hears her own voice
+      try { if (recognition) recognition.stop(); } catch (e) {}
       document.getElementById("statusText").textContent = "SPEAKING...";
 
       const finishSpeaking = () => {
         isSpeaking = false;
+        speakingSince = 0;
+        ignoreEchoUntil = Date.now() + 700;
+        latestTranscript = "";
         activeAudio = null;
         speechAbortController = null;
         if (isLocked) {
@@ -1361,26 +1490,32 @@
         } else {
           document.getElementById("statusText").textContent = isDormant ? "STANDBY (HEY KIRA)" : "KIRA ONLINE";
         }
+        // Resume mic right after speaker echo clears
+        setTimeout(() => {
+          if (isArmed && !isRecognizing && !isSpeaking) {
+            try { recognition.start(); } catch (e) {}
+          }
+        }, 500);
       };
 
-      const voiceMode = localStorage.getItem("kira_voice_mode") || "cloud";
+      const voiceMode = lsGet("kira_voice_mode", "cloud");
       if (voiceMode === "instant") {
         document.getElementById("voiceEngineDiag").textContent = "Active Voice: Instant Device Female";
-        speakWithDeviceFemale(text, finishSpeaking);
+        speakWithDeviceFemale(message, finishSpeaking);
         return;
       }
 
-      const savedColabUrl = localStorage.getItem("kira_colab_url") || "";
-      const savedColabKey = localStorage.getItem("kira_colab_key") || "sk-my-secret-agent-key-123";
+      const savedColabUrl = lsGet("kira_colab_url", "");
+      const savedColabKey = lsGet("kira_colab_key", "sk-my-secret-agent-key-123");
 
       try {
         speechAbortController = new AbortController();
-        const res = await fetch(`${WORKER_URL}/tts`, {
+        const res = await fetch(WORKER_URL + "/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: speechAbortController.signal,
           body: JSON.stringify({
-            text: text.slice(0, 320),
+            text: message.slice(0, 320),
             colabUrl: savedColabUrl,
             colabKey: savedColabKey
           })
@@ -1390,42 +1525,44 @@
         document.getElementById("voiceEngineDiag").textContent = "Active Voice: " + src;
 
         const blob = await res.blob();
-        if (!isSpeaking || blob.size < 350) return finishSpeaking();
+        if (!isSpeaking) return finishSpeaking();
+        if (blob.size < 350) {
+          // FIX: chhota/khali audio aaye to device voice par saaf fallback
+          document.getElementById("voiceEngineDiag").textContent = "Active Voice: Device Female Voice";
+          return speakWithDeviceFemale(message, finishSpeaking);
+        }
 
         const audioUrl = URL.createObjectURL(blob);
         activeAudio = new Audio(audioUrl);
-        activeAudio.onended = () => {
-          URL.revokeObjectURL(audioUrl);
-          finishSpeaking();
-        };
-        activeAudio.onerror = () => {
-          URL.revokeObjectURL(audioUrl);
-          finishSpeaking();
-        };
+        const cleanup = () => URL.revokeObjectURL(audioUrl);
+        activeAudio.onended = () => { cleanup(); finishSpeaking(); };
+        activeAudio.onerror = () => { cleanup(); speakWithDeviceFemale(message, finishSpeaking); };
         await activeAudio.play();
       } catch (err) {
-        if (err.name === "AbortError") return;
+        if (err && err.name === "AbortError") return;
         document.getElementById("voiceEngineDiag").textContent = "Active Voice: Device Female Voice";
-        speakWithDeviceFemale(text, finishSpeaking);
+        speakWithDeviceFemale(message, finishSpeaking);
       }
     }
 
     function escapeHtml(str) {
-      return str.replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+      return String(str == null ? "" : str).replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
     }
 
     function showToast(txt) {
       const t = document.getElementById("actionToast");
       t.textContent = "⚡ " + txt;
       t.style.display = "block";
-      setTimeout(() => (t.style.display = "none"), 4500);
+      clearTimeout(showToast._timer);
+      showToast._timer = setTimeout(() => (t.style.display = "none"), 4500);
     }
 
     /* ============================================================
        8. AUTONOMOUS AGENT & DEVICE ACTION BRIDGE
        ============================================================ */
     function runDeviceAction(act) {
-      const hookUrl = localStorage.getItem("kira_hook");
+      if (!act || typeof act !== "object") return;
+      const hookUrl = lsGet("kira_hook", "");
       if (hookUrl) {
         fetch(hookUrl, {
           method: "POST",
@@ -1441,37 +1578,51 @@
       } else if (act.type === "camera_scan") {
         scanLiveCameraFrame("Yes Boss, is camera view mein jo dikh raha hai use scan karke batao.");
       } else if (act.type === "whatsapp") {
-        const num = (act.to || "").replace(/[^0-9]/g, "");
+        const num = String(act.to || "").replace(/[^0-9]/g, "");
         const msg = encodeURIComponent(act.text || "");
         const url = num.length >= 10
-          ? `https://wa.me/${num.startsWith("91") ? num : "91" + num}?text=${msg}`
-          : `https://api.whatsapp.com/send?text=${msg}`;
+          ? "https://wa.me/" + (num.startsWith("91") ? num : "91" + num) + "?text=" + msg
+          : "https://api.whatsapp.com/send?text=" + msg;
         window.open(url, "_blank");
-        showToast(`WhatsApp -> ${act.to}`);
+        showToast("WhatsApp -> " + act.to);
       } else if (act.type === "sms") {
-        window.location.href = `sms:${act.to || ""}?body=${encodeURIComponent(act.text || "")}`;
-        showToast(`SMS -> ${act.to}`);
+        window.location.href = "sms:" + (act.to || "") + "?body=" + encodeURIComponent(act.text || "");
+        showToast("SMS -> " + act.to);
       } else if (act.type === "call_make") {
-        const num = (act.to || "").replace(/[^0-9+]/g, "");
-        if (num) window.location.href = `tel:${num}`;
-        showToast(`Calling ${act.to}`);
+        const num = String(act.to || "").replace(/[^0-9+]/g, "");
+        if (num) window.location.href = "tel:" + num;
+        showToast("Calling " + act.to);
       } else if (act.type === "call_answer") {
         showToast("Call Answer Signal Sent");
       } else if (act.type === "call_end") {
         showToast("Call End Signal Sent");
       } else if (act.type === "alarm") {
-        showToast(`Alarm Set: ${act.time}`);
+        showToast("Alarm Set: " + act.time);
       } else if (act.type === "open_url" && act.url) {
         window.open(act.url, "_blank");
-        showToast(`Opening ${act.url}`);
+        showToast("Opening " + act.url);
       }
     }
 
-    async function executeAgentCommand(userMsg, directUrl = "") {
-      const savedMemory = localStorage.getItem("kira_long_memory") || "";
-      const savedContacts = localStorage.getItem("kira_contacts") || "";
-      const savedTasks = localStorage.getItem("kira_agent_tasks") || "";
-      const savedProjects = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
+    function extractTags(text, tag) {
+      // FIX: nested JSON (jaise {"a":{"b":1}}) bhi poora match hota hai
+      const out = [];
+      const re = new RegExp("\\[" + tag + ":\\s*(\\{[\\s\\S]*?\\})\\]", "gi");
+      let m;
+      while ((m = re.exec(text)) !== null) out.push(m[1]);
+      return out;
+    }
+
+    function stripTags(text, tag) {
+      const re = new RegExp("\\[" + tag + ":\\s*\\{[\\s\\S]*?\\}\\]", "gi");
+      return text.replace(re, "").trim();
+    }
+
+    async function executeAgentCommand(userMsg, directUrl) {
+      const savedMemory = lsGet("kira_long_memory", "");
+      const savedContacts = lsGet("kira_contacts", "");
+      const savedTasks = lsGet("kira_agent_tasks", "");
+      const savedProjects = lsGet("kira_projects", DEFAULT_PROJECTS) || DEFAULT_PROJECTS;
       const imgPayload = pendingImageBase64;
       pendingImageBase64 = "";
 
@@ -1490,13 +1641,19 @@
             contacts: savedContacts,
             tasks: savedTasks,
             projects: savedProjects,
-            telemetry: `${liveBatterySummary} | ${liveWeatherSummary}`,
-            targetUrl: directUrl,
+            telemetry: liveBatterySummary + " | " + liveWeatherSummary,
+            targetUrl: directUrl || "",
             imageBase64: imgPayload,
             localTime: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
           })
         });
-        const data = await res.json();
+
+        // FIX: HTTP error par saaf message, JSON crash nahi
+        if (!res.ok) throw new Error("server " + res.status);
+
+        let data = {};
+        try { data = await res.json(); } catch (e) { throw new Error("invalid response"); }
+
         if (data.error) {
           document.getElementById("statusText").textContent = "KIRA ONLINE";
           document.getElementById("engineTag").textContent = "ERR";
@@ -1506,47 +1663,47 @@
           return;
         }
 
-        document.getElementById("engineTag").textContent = (data.engine || "AI").split(" ")[0].toUpperCase();
-        let reply = data.reply;
+        document.getElementById("engineTag").textContent = String(data.engine || "AI").split(" ")[0].toUpperCase();
+        let reply = typeof data.reply === "string" ? data.reply : "";
 
         const learnMatches = [...reply.matchAll(/\[LEARN:\s*(.*?)\]/gi)];
         if (learnMatches.length) {
           const notes = learnMatches.map(m => "• " + m[1].trim()).join("\n");
-          localStorage.setItem("kira_long_memory", ((savedMemory ? savedMemory + "\n" : "") + notes).slice(-4000));
+          lsSet("kira_long_memory", ((savedMemory ? savedMemory + "\n" : "") + notes).slice(-4000));
           reply = reply.replace(/\[LEARN:\s*.*?\]/gi, "").trim();
           showToast("Learned & Updated Memory");
         }
 
-        const projMatches = [...reply.matchAll(/\[PROJECT:\s*(\{[\s\S]*?\})\]/gi)];
-        for (const m of projMatches) {
+        const projMatches = extractTags(reply, "PROJECT");
+        for (const raw of projMatches) {
           try {
-            const pObj = JSON.parse(m[1]);
-            if (pObj.name && typeof pObj.percent === "number") {
+            const pObj = JSON.parse(raw);
+            if (pObj && pObj.name && typeof pObj.percent === "number") {
               updateSingleProject(pObj.name, pObj.percent);
             }
-          } catch {}
+          } catch (e) {}
         }
-        reply = reply.replace(/\[PROJECT:\s*\{[\s\S]*?\}\]/gi, "").trim();
+        reply = stripTags(reply, "PROJECT");
 
         const taskMatches = [...reply.matchAll(/\[TASK:\s*(.*?)\]/gi)];
         if (taskMatches.length) {
           const newTasks = taskMatches.map(m => "☐ " + m[1].trim()).join("\n");
-          localStorage.setItem("kira_agent_tasks", ((savedTasks ? savedTasks + "\n" : "") + newTasks).slice(-3500));
+          lsSet("kira_agent_tasks", ((savedTasks ? savedTasks + "\n" : "") + newTasks).slice(-3500));
           reply = reply.replace(/\[TASK:\s*.*?\]/gi, "").trim();
         }
 
-        const actionMatches = [...reply.matchAll(/\[ACTION:\s*(\{[\s\S]*?\})\]/gi)];
-        for (const m of actionMatches) {
-          try { runDeviceAction(JSON.parse(m[1])); } catch {}
+        const actionItems = extractTags(reply, "ACTION");
+        for (const raw of actionItems) {
+          try { runDeviceAction(JSON.parse(raw)); } catch (e) {}
         }
-        reply = reply.replace(/\[ACTION:\s*\{[\s\S]*?\}\]/gi, "").trim();
+        reply = stripTags(reply, "ACTION");
 
         reply = ensureBossOpener(reply);
 
-        chatHistory.push({ role: "user", content: userMsg });
+        chatHistory.push({ role: "user", content: String(userMsg) });
         chatHistory.push({ role: "assistant", content: reply });
         if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
-        localStorage.setItem("kira_chat_hist", JSON.stringify(chatHistory));
+        lsSet("kira_chat_hist", JSON.stringify(chatHistory));
 
         const codeBlocks = [...reply.matchAll(/```[a-zA-Z]*\n([\s\S]*?)```/g)].map(m => m[1]);
         if (codeBlocks.length) {
@@ -1559,11 +1716,11 @@
           .replace(/[#*`]/g, "")
           .trim();
 
-        document.getElementById("captionBox").innerHTML = `<span class="user-echo">Arvind Boss: ${escapeHtml(userMsg)}</span>${escapeHtml(spoken)}`;
+        document.getElementById("captionBox").innerHTML = '<span class="user-echo">Arvind Boss: ' + escapeHtml(userMsg) + "</span>" + escapeHtml(spoken);
         speakFast(spoken);
       } catch (e) {
         document.getElementById("statusText").textContent = "KIRA ONLINE";
-        const netErr = ensureBossOpener("network issue aa raha hai: " + e.message);
+        const netErr = ensureBossOpener("network issue aa raha hai: " + (e && e.message ? e.message : "unknown"));
         document.getElementById("captionBox").textContent = netErr;
         speakFast(netErr);
       }
@@ -1577,16 +1734,16 @@
         speakFast("Pehle apna voice password boliye Boss, phir HUD menu khulega.");
         return;
       }
-      document.getElementById("projectsBox").value = localStorage.getItem("kira_projects") || DEFAULT_PROJECTS;
-      document.getElementById("memoryBox").value = localStorage.getItem("kira_long_memory") || "";
-      document.getElementById("tasksBox").value = localStorage.getItem("kira_agent_tasks") || "";
-      document.getElementById("contactsBox").value = localStorage.getItem("kira_contacts") || "";
-      document.getElementById("colabUrlInput").value = localStorage.getItem("kira_colab_url") || "";
-      document.getElementById("colabKeyInput").value = localStorage.getItem("kira_colab_key") || "sk-my-secret-agent-key-123";
-      document.getElementById("voicePassInput").value = localStorage.getItem("kira_voice_pass") || "Arvind Boss";
-      document.getElementById("hookUrlInput").value = localStorage.getItem("kira_hook") || "";
-      document.getElementById("voiceModeSelect").value = localStorage.getItem("kira_voice_mode") || "cloud";
-      document.getElementById("customAudioStatus").textContent = localStorage.getItem("kira_custom_welcome_audio") ? "✅ Custom Local Audio Active" : "Using Professional Female Voice";
+      document.getElementById("projectsBox").value = lsGet("kira_projects", DEFAULT_PROJECTS) || DEFAULT_PROJECTS;
+      document.getElementById("memoryBox").value = lsGet("kira_long_memory", "");
+      document.getElementById("tasksBox").value = lsGet("kira_agent_tasks", "");
+      document.getElementById("contactsBox").value = lsGet("kira_contacts", "");
+      document.getElementById("colabUrlInput").value = lsGet("kira_colab_url", "");
+      document.getElementById("colabKeyInput").value = lsGet("kira_colab_key", "sk-my-secret-agent-key-123");
+      document.getElementById("voicePassInput").value = lsGet("kira_voice_pass", "Arvind Boss");
+      document.getElementById("hookUrlInput").value = lsGet("kira_hook", "");
+      document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "cloud");
+      document.getElementById("customAudioStatus").textContent = lsGet("kira_custom_welcome_audio", "") ? "✅ Custom Local Audio Active" : "Using Professional Female Voice";
       document.getElementById("commandDrawer").style.display = "flex";
     }
 
@@ -1596,9 +1753,10 @@
 
     function switchTab(tabId, btn) {
       document.querySelectorAll(".tab-view").forEach(p => p.classList.remove("active"));
-      document.querySelectorAll(".tab-chip").forEach(b => b.classList.remove("active"));
-      document.getElementById(tabId).classList.add("active");
-      btn.classList.add("active");
+      document.querySelectorAll(".tab-strip .tab-chip").forEach(b => b.classList.remove("active"));
+      const view = document.getElementById(tabId);
+      if (view) view.classList.add("active");
+      if (btn) btn.classList.add("active");
     }
 
     function sendManual() {
@@ -1619,24 +1777,24 @@
       document.getElementById("langToggleBtn").textContent = "LANG: " + currentLang.toUpperCase();
       if (recognition) {
         recognition.lang = currentLang;
-        try { recognition.stop(); } catch {}
+        try { recognition.stop(); } catch (e) {}
       }
     }
 
     function saveProjects() {
-      localStorage.setItem("kira_projects", document.getElementById("projectsBox").value);
+      lsSet("kira_projects", document.getElementById("projectsBox").value);
       renderProjectBars();
       showToast("HUD Project Bars Updated");
     }
 
     function saveKnowledge() {
-      localStorage.setItem("kira_long_memory", document.getElementById("memoryBox").value);
-      localStorage.setItem("kira_agent_tasks", document.getElementById("tasksBox").value);
+      lsSet("kira_long_memory", document.getElementById("memoryBox").value);
+      lsSet("kira_agent_tasks", document.getElementById("tasksBox").value);
       showToast("Memory & Tasks Updated");
     }
 
     function saveContacts() {
-      localStorage.setItem("kira_contacts", document.getElementById("contactsBox").value);
+      lsSet("kira_contacts", document.getElementById("contactsBox").value);
       showToast("Contacts Saved");
     }
 
@@ -1645,18 +1803,31 @@
       const cKey = document.getElementById("colabKeyInput").value.trim();
       const newPass = document.getElementById("voicePassInput").value.trim();
       const vMode = document.getElementById("voiceModeSelect").value;
-      localStorage.setItem("kira_colab_url", cUrl);
-      if (cKey) localStorage.setItem("kira_colab_key", cKey);
-      if (newPass) localStorage.setItem("kira_voice_pass", newPass);
-      localStorage.setItem("kira_hook", document.getElementById("hookUrlInput").value.trim());
-      localStorage.setItem("kira_voice_mode", vMode);
+      const oldPass = getVoicePassword();
+
+      lsSet("kira_colab_url", cUrl);
+      if (cKey) lsSet("kira_colab_key", cKey);
+      if (newPass) lsSet("kira_voice_pass", newPass);
+      lsSet("kira_hook", document.getElementById("hookUrlInput").value.trim());
+      lsSet("kira_voice_mode", vMode);
+
+      // FIX: password badla to system dobara lock hota hai
+      if (newPass && newPass.toLowerCase().trim() !== oldPass) {
+        closeDrawer();
+        lockSystem();
+        return;
+      }
       showToast("System Config Saved");
     }
 
     function copyLatestCode() {
       if (!latestCode) return;
-      navigator.clipboard.writeText(latestCode);
-      showToast("Code Copied");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(latestCode);
+        showToast("Code Copied");
+      } else {
+        showToast("Copy support nahi hai — code select karke copy karein");
+      }
     }
 
     if ("speechSynthesis" in window) {
