@@ -765,7 +765,7 @@
         </select>
 
         <button class="hud-btn" onclick="saveSystemSettings()">SAVE SYSTEM CONFIG</button>
-        <button class="hud-btn" style="background:transparent;" onclick="forceRefreshApp()">🔄 CLEAR CACHE & RELOAD (v15)</button>
+        <button class="hud-btn" style="background:transparent;" onclick="forceRefreshApp()">🔄 CLEAR CACHE & RELOAD (v16)</button>
       </div>
 
       <!-- TAB 7: JARVIS AGENT (GOOGLE + SCHEDULER + INBOX) -->
@@ -3389,7 +3389,7 @@
                   }),
                   inputAudioTranscription: {},
                   outputAudioTranscription: {},
-                  tools: [{
+                  tools: (this.minimalSetup ? [] : [{ googleSearch: {} }]).concat([{
                     functionDeclarations: [
                       {
                         name: "verify_voice_password",
@@ -3420,7 +3420,7 @@
                         }
                       }
                     ]
-                  }],
+                  }]),
                   systemInstruction: {
                     parts: [{
                       text: [
@@ -3431,7 +3431,7 @@
                         "1. LOCKED MODE: Agar system LOCKED hai, to sabse pehle Boss se unka voice password maango ('Boss, access ke liye apna voice password boliye.'). Jab tak Boss sahi password ('" + getVoicePassword() + "') na bolein, koi bhi task mat karo aur sirf password maango. Jaise hi Boss password bolein, TURANT `verify_voice_password` tool call karo.",
                         "2. UNLOCKED MODE: Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
                         "3. Bilkul asli insaan ki tarah chhote, natural aur clear Hinglish vaakyon mein baat karo. Normal sawal ka jawab 1-2 chhote sentences mein do.",
-                        "4. MANDATORY TOOL RULE: Sirf jab Boss koi DEVICE ACTION bolein (app kholna, camera on/off/scan, alarm, message, call, calendar, password change/check karna, ya code likhna) tabhi `execute_kira_task` call karo. Baaki har normal sawal, baatcheet, aur jaankari ka jawab bina tool call kiye seedha turant aawaaz mein do.",
+                        "4. MANDATORY TOOL RULE: Mausam, news, score, price, ya kisi bhi live jaankari ke liye seedha apna `googleSearch` tool use karke turant jawab do. Sirf jab Boss koi DEVICE/PROJECT ACTION bolein (app kholna, camera on/off/scan, alarm, message, call, calendar, password change/check, website check, ya code likhna/edit karna) tabhi `execute_kira_task` call karo.",
                         "Live Telemetry: " + liveBatterySummary + " | " + liveWeatherSummary,
                         "Active Projects: " + projs,
                         contacts ? ("Saved Contacts: " + contacts) : "",
