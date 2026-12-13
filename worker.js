@@ -998,7 +998,7 @@ async function handleAgentStatus(url, env) {
 async function handleLiveToken(env) {
   const key = (env.GEMINI_KEY || env.GOOGLE_AI_KEY || "").trim();
   if (!key) return json({ enabled: false, reason: "GEMINI_KEY secret Cloudflare mein set nahi hai" });
-  const liveModel = String(env.LIVE_MODEL || "models/gemini-2.5-flash-native-audio-preview-12-2025").trim();
+  const liveModel = String(env.LIVE_MODEL || "models/gemini-2.5-flash-native-audio-preview-09-2025").trim();
   return json({
     enabled: true,
     wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(key),
