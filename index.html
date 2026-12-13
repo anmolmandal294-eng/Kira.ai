@@ -428,6 +428,11 @@
     }
     .tab-view { display: none; flex-direction: column; gap: 8px; }
     .tab-view.active { display: flex; }
+    .agent-row { display: flex; gap: 8px; font-size: 0.68rem; border-bottom: 1px solid rgba(255,255,255,0.07); padding: 5px 0; }
+    .agent-when { color: var(--amber); min-width: 104px; font-variant-numeric: tabular-nums; }
+    .agent-title { flex: 1; }
+    .agent-empty { font-size: 0.68rem; opacity: 0.7; }
+    .agent-note { font-size: 0.62rem; opacity: 0.72; line-height: 1.35; }
     pre {
       background: #040508;
       padding: 9px;
@@ -494,7 +499,7 @@
   <div class="top-bar">
     <div class="hud-pill" onclick="toggleSleepState()">
       <span class="live-dot"></span>
-      <span id="statusText">TAP CORE TO START MIC</span>
+      <span id="statusText">SAY "HEY KIRA"</span>
     </div>
     <div id="liveClock" class="clock-pill">--:--</div>
     <div class="hud-pill" onclick="openDrawer()">HUD •••</div>
@@ -561,7 +566,7 @@
       <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
     </div>
     <div id="captionBox" class="caption-panel" onclick="handleCoreTap()">
-      🔒 Beech ke Arc-Core par tap karein — KIRA password poochegi. Boliye "Arvind Boss".
+      🎤 Boliye "Hey Kira" — mic khud khul jayega. Phir password boliye: "Arvind Boss".
     </div>
   </div>
 
@@ -580,6 +585,7 @@
         <button class="tab-chip" onclick="switchTab('tabContacts', this)">CONTACTS</button>
         <button class="tab-chip" onclick="switchTab('tabCode', this)">CODE</button>
         <button class="tab-chip" onclick="switchTab('tabSys', this)">SYSTEM</button>
+        <button class="tab-chip" onclick="switchTab('tabAgent', this)">AGENT</button>
       </div>
 
       <!-- TAB 1: INPUT & VISION -->
@@ -656,6 +662,38 @@
 
         <button class="hud-btn" onclick="saveSystemSettings()">SAVE SYSTEM CONFIG</button>
       </div>
+
+      <!-- TAB 7: JARVIS AGENT (GOOGLE + SCHEDULER + INBOX) -->
+      <div id="tabAgent" class="tab-view">
+        <p class="agent-note">1) CONNECT GOOGLE dabayein (worker me GOOGLE_CLIENT_ID + SECRET chahiye).<br />2) SYNC CALENDAR dabayein.<br />3) URL khali chhodein to KIRA worker khud use hoga.</p>
+        <input id="agentApiInput" type="url" placeholder="https://kira.anmolmandal294.workers.dev" />
+        <input id="agentKeyInput" type="text" placeholder="KIRA_KEY (optional)" />
+        <button class="hud-btn" onclick="saveAgentSettings()">SAVE AGENT CONFIG</button>
+
+        <div class="stat-top" style="margin-top:4px;">
+          <span>GOOGLE CALENDAR</span>
+          <span id="gStatus" class="stat-num">NOT SET</span>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="hud-btn" style="flex:1;" onclick="connectGoogle()">CONNECT GOOGLE</button>
+          <button class="hud-btn" style="flex:1;" onclick="syncCalendar(false)">SYNC CALENDAR</button>
+        </div>
+        <div id="gEvents"><div class="agent-empty">Koi upcoming event nahi.</div></div>
+
+        <div class="stat-top" style="margin-top:6px;">
+          <span>SCHEDULE QUEUE</span>
+          <span class="stat-num"><a href="javascript:clearSchedule()" style="color:var(--gold);">CLEAR</a></span>
+        </div>
+        <div id="scheduleList"><div class="agent-empty">Koi scheduled kaam nahi.</div></div>
+
+        <div class="stat-top" style="margin-top:6px;">
+          <span>CALL / MESSAGE INBOX</span>
+          <span class="stat-num"><a href="javascript:syncInbox(true)" style="color:var(--gold);">REFRESH</a></span>
+        </div>
+        <div id="inboxList"><div class="agent-empty">Koi naya message nahi.</div></div>
+
+        <button class="hud-btn" onclick="deactivateAgent()">⏻ DEACTIVATE KIRA</button>
+      </div>
     </div>
   </div>
 
@@ -683,6 +721,14 @@
     let latestTranscript = "";
     let lastHandledText = "";
     let lastHandledAt = 0;
+    let isThinking = false;
+    // Poore vaakya ko ikattha karne ke liye buffers
+    let finalBuf = "";
+    let interimBuf = "";
+    let consumedCount = 0;
+    let lastResultsLength = 0;
+    // Aakhri word ke baad itna wait, phir hi jawab
+    const END_OF_SPEECH_MS = 650;
     let voiceEnergy = 0;
     let liveCameraStream = null;
     let currentCamFacing = "environment";
@@ -855,6 +901,9 @@
       speakingSince = 0;
       ignoreEchoUntil = 0;
       latestTranscript = "";
+      finalBuf = "";
+      interimBuf = "";
+      consumedCount = lastResultsLength;
       clearTimeout(silenceTimer);
       voiceEnergy = 0.85;
       document.getElementById("statusText").textContent = isLocked ? "LISTENING PASSWORD..." : "LISTENING BOSS...";
@@ -1129,48 +1178,58 @@
         }
       };
 
-      recognition.onresult = (event) => {
-        const res = event.results[event.results.length - 1];
-        const transcript = (res[0].transcript || "").trim();
-        if (!transcript) return;
+      // Poore vaakya ka text ikattha karke ek baar me bhejna
+      function flushSpeech() {
+        clearTimeout(silenceTimer);
+        const text = (finalBuf + " " + interimBuf).replace(/\s+/g, " ").trim();
+        finalBuf = "";
+        interimBuf = "";
+        consumedCount = Math.max(consumedCount, lastResultsLength);
+        latestTranscript = "";
+        if (!text) return;
+        handleCapturedSpeech(text);
+      }
 
-        // STRICT ANTI-ECHO SHIELD: Never process KIRA's own speaker output!
+      // FIX (main bug): pehle sirf aakhri result tukda padha jata tha.
+      // Isliye 50 shabdon me se 3-4 shabd hi KIRA tak pahunchte the.
+      // Ab har result (final + adhoora) jod kar poora vaakya banta hai.
+      recognition.onresult = (event) => {
+        if (event.results.length < consumedCount) consumedCount = 0;
+
+        let interim = "";
+        for (let i = Math.max(event.resultIndex, consumedCount); i < event.results.length; i++) {
+          const result = event.results[i];
+          const text = (result[0] && result[0].transcript ? result[0].transcript : "").trim();
+          if (!text) continue;
+          if (result.isFinal) {
+            finalBuf = (finalBuf + " " + text).trim();
+            consumedCount = i + 1;
+          } else {
+            interim = (interim + " " + text).trim();
+          }
+        }
+        interimBuf = interim;
+        lastResultsLength = event.results.length;
+
+        const fullText = (finalBuf + " " + interimBuf).replace(/\s+/g, " ").trim();
+        latestTranscript = fullText;
+        if (!fullText) return;
+
+        // Anti-echo: bolte waqt sirf "stop"/"ruko" sun leti hai
         if (isSpeaking || Date.now() < ignoreEchoUntil) {
-          if (/^(stop|ruko|chup|रुको|चुप)$/i.test(transcript)) {
+          if (/^(stop|ruko|chup|रुको|चुप)$/i.test(fullText)) {
             interruptSpeechImmediately();
           }
           return;
         }
 
-        latestTranscript = transcript;
         voiceEnergy = 0.85;
+        document.getElementById("statusText").textContent = "CAPTURING...";
+        document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(fullText) + "</span>";
 
-        if (isLocked) {
-          document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 Verifying: ' + escapeHtml(transcript) + "</span>";
-        } else if (!isDormant) {
-          const preview = transcript.replace(/^(hey\s*kira|hi\s*kira|kira|कीरा)[,\s]*/gi, "").trim();
-          if (preview) {
-            document.getElementById("statusText").textContent = "CAPTURING...";
-            document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(preview) + "</span>";
-          }
-        }
-
-        if (res.isFinal) {
-          clearTimeout(silenceTimer);
-          const toRun = latestTranscript;
-          latestTranscript = "";
-          handleCapturedSpeech(toRun);
-          return;
-        }
-
+        // Aakhri shabd ke baad END_OF_SPEECH_MS tak chup rahe, tab jawab shuru
         clearTimeout(silenceTimer);
-        silenceTimer = setTimeout(() => {
-          if (latestTranscript && !isSpeaking && Date.now() >= ignoreEchoUntil) {
-            const toRun = latestTranscript;
-            latestTranscript = "";
-            handleCapturedSpeech(toRun);
-          }
-        }, 350);
+        silenceTimer = setTimeout(flushSpeech, END_OF_SPEECH_MS);
       };
 
       recognition.onend = () => {
@@ -1178,14 +1237,19 @@
         document.body.classList.remove("mic-live");
         document.getElementById("micStateVal").textContent = "STANDBY";
         document.getElementById("micLevelBar").style.width = "30%";
-        // Only restart mic after KIRA finishes speaking so speaker echo never enters buffer
-        if (isArmed && !isSpeaking) {
-          setTimeout(() => {
-            if (!isSpeaking && !isRecognizing) {
-              try { recognition.start(); } catch (e) {}
-            }
-          }, 150);
-        }
+
+        // Jo shabd aa chuke hain wo chhoot na jayein
+        if (finalBuf.trim() && !isSpeaking) flushSpeech();
+        finalBuf = "";
+        interimBuf = "";
+        consumedCount = 0;
+
+        // Mic turant dobara shuru (0ms wait) — deri hi nahi lagti
+        setTimeout(() => {
+          if (isArmed && !isRecognizing) {
+            try { recognition.start(); } catch (e) {}
+          }
+        }, 0);
       };
 
       recognition.onerror = (e) => {
@@ -1194,34 +1258,51 @@
         if (e.error === "not-allowed" || e.error === "service-not-allowed") {
           isArmed = false;
           document.getElementById("micStateVal").textContent = "BLOCKED";
-          document.getElementById("captionBox").textContent = "❌ Mic permission blocked hai. Chrome settings mein Microphone Allow karke core par tap karein.";
+          document.getElementById("captionBox").textContent = "❌ Mic permission blocked hai. Chrome settings → Microphone → Allow, phir page reload karein.";
+        } else if (e.error === "audio-capture") {
+          isArmed = false;
+          document.getElementById("micStateVal").textContent = "NO MIC";
+          document.getElementById("captionBox").textContent = "⚠️ Mic nahi mila. Doosra browser ya device try karein.";
         }
       };
 
       try { recognition.start(); } catch (e) {}
     }
 
-    // Watchdog: keeps mic alive, and releases a stuck SPEAKING state
+    // Watchdog: mic chalu rakhta hai, aur stuck SPEAKING chhod deta hai
     setInterval(() => {
       if (isSpeaking && speakingSince && Date.now() - speakingSince > 30000) {
-        // FIX: agar audio event kabhi na aaye to mic hamesha ke liye band nahi rehta
         try { speechSynthesis.cancel(); } catch (e) {}
         if (activeAudio) { try { activeAudio.pause(); } catch (e) {} activeAudio = null; }
         isSpeaking = false;
         speakingSince = 0;
-        ignoreEchoUntil = Date.now() + 500;
+        ignoreEchoUntil = Date.now() + 400;
       }
-      if (isArmed && !isRecognizing && !isSpeaking && Date.now() >= ignoreEchoUntil && recognition) {
+      if (isArmed && !isRecognizing && recognition) {
         try { recognition.start(); } catch (e) {}
       }
-    }, 1000);
+    }, 800);
 
     window.addEventListener("pagehide", () => stopLiveCamera(false));
 
-    // FIX: mic sirf pehle user tap ke baad start hota hai (warna Chrome "not-allowed" error dikhata tha)
+    // FIX: tap ki zarurat nahi. Mic khud chalu hota hai.
+    function armMic() {
+      if (agentOff || isArmed) return;
+      initExclusiveMicEngine();
+    }
+    window.addEventListener("load", armMic);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) armMic();
+    });
+    // Browser pehli baar permission rok de to agle touch par dobara try
     document.addEventListener("pointerdown", () => {
-      if (!isArmed) initExclusiveMicEngine();
-    }, { once: true });
+      if (agentOff) {
+        agentOff = false;
+        document.getElementById("statusText").textContent = "SAY \"HEY KIRA\"";
+      }
+      armMic();
+    }, { passive: true });
+    setTimeout(armMic, 200);
 
     /* ============================================================
        6. SPEECH ROUTER (FUZZY PASSWORD + WAKE + CAMERA + INSTANT REPLY)
@@ -1243,18 +1324,29 @@
       // FIX: same phrase ko 1.5s ke andar dobara process nahi karte,
       // par naya command kabhi drop nahi hota (pehle 500ms throttle command kha jata tha)
       const now = Date.now();
-      if (cleanedFull === lastHandledText && now - lastHandledAt < 1500) return;
+      if (cleanedFull === lastHandledText && now - lastHandledAt < 600) return;
       lastHandledText = cleanedFull;
       lastHandledAt = now;
 
-      // Flush recognition buffer cleanly after capturing exact phrase
-      try { if (recognition) recognition.stop(); } catch (e) {}
+      // FIX: yahan recognition.stop() tha. Woh baat ke beech me mic band karta tha.
+      // Ab mic kabhi band nahi hota, isliye aage ke shabd bhi pakde jate hain.
 
-      // 1. LOCKED -> CHECK SPOKEN PASSWORD
+      // 1. LOCKED -> wake word par turant jawab, phir password
       if (isLocked) {
+        const hasWake = /(hey\s*kira|hi\s*kira|hello\s*kira|kira|कीरा)/i.test(cleanedFull);
+        const hasPass = /(arvind|aravind|अरविंद|अरविन्द|boss|बॉस|बस|बोस)/i.test(cleanedFull);
+        if (hasWake && !hasPass) {
+          const ask = "Haan Boss, main online hoon. Unlock ke liye apna voice password boliye.";
+          document.getElementById("captionBox").textContent = ask;
+          speakFast(ask);
+          return;
+        }
         verifySpokenPassword(cleanedFull);
         return;
       }
+
+      // Jawab taiyar ho raha ho to naya command nahi lete
+      if (isThinking) return;
 
       // 2. DORMANT -> INSTANT WAKE ON CALLING KIRA
       if (isDormant) {
@@ -1264,7 +1356,7 @@
           if (afterWake.length >= 2) {
             processImmediateCommand(afterWake);
           } else {
-            const wakeMsg = "Haan Boss, main sun rahi hoon. Boliye kya order hai?";
+            const wakeMsg = "Haan Boss, main sun rahi hoon. Boliye kya order hai?" + inboxBriefing();
             document.getElementById("captionBox").textContent = wakeMsg;
             speakFast(wakeMsg);
           }
@@ -1274,7 +1366,7 @@
 
       // 3. ONLY WAKE CALL ("Hey Kira" / "Kira") -> INSTANT "HAAN BOSS"
       if (/^(hey\s*kira|hi\s*kira|hello\s*kira|kira|कीरा)$/i.test(cleanedFull)) {
-        const ack = "Haan Boss, boliye main sun rahi hoon.";
+        const ack = "Haan Boss, boliye main sun rahi hoon." + inboxBriefing();
         document.getElementById("captionBox").textContent = ack;
         speakFast(ack);
         return;
@@ -1376,6 +1468,9 @@
         return;
       }
 
+      // JARVIS layer: calendar, schedule, alarm, call, inbox (fast, local)
+      if (parseAgentIntent(cmd)) return;
+
       executeAgentCommand(cmd);
     }
 
@@ -1410,7 +1505,6 @@
         interruptSpeechImmediately();
         isSpeaking = true;
         speakingSince = Date.now();
-        try { if (recognition) recognition.stop(); } catch (e) {}
         document.getElementById("statusText").textContent = "SPEAKING...";
         activeAudio = new Audio(customAudioData);
         activeAudio.onended = () => {
@@ -1474,8 +1568,9 @@
       latestTranscript = "";
       clearTimeout(silenceTimer);
 
-      // Pause mic while KIRA speaks so she never hears her own voice
-      try { if (recognition) recognition.stop(); } catch (e) {}
+      // Mic band nahi karte — is se bolne ke baad turant sunai deta hai.
+      // Bolte waqt aane wale shabd echo guard se drop ho jate hain.
+      isThinking = false;
       document.getElementById("statusText").textContent = "SPEAKING...";
 
       const finishSpeaking = () => {
@@ -1490,12 +1585,10 @@
         } else {
           document.getElementById("statusText").textContent = isDormant ? "STANDBY (HEY KIRA)" : "KIRA ONLINE";
         }
-        // Resume mic right after speaker echo clears
-        setTimeout(() => {
-          if (isArmed && !isRecognizing && !isSpeaking) {
-            try { recognition.start(); } catch (e) {}
-          }
-        }, 500);
+        // Mic pehle se chalu hai to kuch nahi karna; band ho to turant start
+        if (isArmed && !isRecognizing) {
+          try { recognition.start(); } catch (e) {}
+        }
       };
 
       const voiceMode = lsGet("kira_voice_mode", "cloud");
@@ -1562,6 +1655,7 @@
        ============================================================ */
     function runDeviceAction(act) {
       if (!act || typeof act !== "object") return;
+      if (AGENT_ACTION_TYPES.indexOf(act.type) !== -1) { runAgentAction(act); return; }
       const hookUrl = lsGet("kira_hook", "");
       if (hookUrl) {
         fetch(hookUrl, {
@@ -1626,6 +1720,7 @@
       const imgPayload = pendingImageBase64;
       pendingImageBase64 = "";
 
+      isThinking = true;
       document.getElementById("statusText").textContent = "RESPONDING...";
       document.getElementById("engineTag").textContent = "SYNC";
       voiceEnergy = 0.6;
@@ -1642,6 +1737,8 @@
             tasks: savedTasks,
             projects: savedProjects,
             telemetry: liveBatterySummary + " | " + liveWeatherSummary,
+            calendar: agentEventCache.slice(0, 8).map(ev => ({ title: ev.summary || "", start: ev.start || "", id: ev.id || "" })),
+            inbox: agentInboxCache.slice(-5).map(it => ({ from: it.from || "", text: it.text || "", at: it.at || "" })),
             targetUrl: directUrl || "",
             imageBase64: imgPayload,
             localTime: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
@@ -1727,6 +1824,571 @@
     }
 
     /* ============================================================
+       8b. JARVIS CONTROL LAYER
+       Google Calendar + Scheduler + Call/SMS inbox + Phone bridge
+       ============================================================ */
+    let agentOff = false;
+    let agentEventCache = [];
+    let agentInboxCache = [];
+
+    const AGENT_ACTION_TYPES = [
+      "calendar_create", "calendar_update", "calendar_delete", "calendar_show",
+      "schedule_message", "set_alarm", "schedule_alarm", "read_inbox", "notify",
+      "call_answer", "call_end", "open_app", "send_message",
+      "instagram_dm", "instagram_open", "alarm"
+    ];
+
+    function agentApi() {
+      return String(lsGet("kira_google_api", "") || WORKER_URL).trim().replace(/\/+$/, "");
+    }
+    function agentKey() {
+      return String(lsGet("kira_agent_key", "") || "").trim();
+    }
+    function agentReady() {
+      return !!agentApi();
+    }
+    function agentUrl(path, params) {
+      const qs = new URLSearchParams(params || {});
+      if (agentKey()) qs.set("key", agentKey());
+      const q = qs.toString();
+      return agentApi() + path + (q ? "?" + q : "");
+    }
+    async function agentFetch(path, options, params) {
+      if (!agentReady()) throw new Error("agent server not set");
+      const init = Object.assign({ method: "GET" }, options || {});
+      init.headers = Object.assign({
+        "Content-Type": "application/json",
+        "X-Kira-Key": agentKey()
+      }, init.headers || {});
+      const res = await fetch(agentUrl(path, params), init);
+      if (!res.ok) throw new Error("agent " + res.status);
+      const data = await res.json().catch(() => ({}));
+      return data || {};
+    }
+
+    function replyVoice(text) {
+      const msg = ensureBossOpener(text);
+      document.getElementById("captionBox").textContent = msg;
+      speakFast(msg);
+    }
+
+    /* ---------- AGENT CONFIG TAB ---------- */
+    function saveAgentSettings() {
+      const url = document.getElementById("agentApiInput").value.trim().replace(/\/+$/, "");
+      const key = document.getElementById("agentKeyInput").value.trim();
+      lsSet("kira_google_api", url);
+      lsSet("kira_agent_key", key);
+      document.getElementById("gStatus").textContent = agentReady() ? "READY" : "NOT SET";
+      showToast(agentReady() ? "Agent Config Saved" : "URL aur Key dono chahiye");
+      if (agentReady()) syncCalendar(true);
+    }
+
+    function connectGoogle() {
+      if (!agentReady()) { replyVoice("Pehle Agent server URL aur Key save karein."); return; }
+      window.open(agentUrl("/connect"), "_blank");
+      showToast("Google login khul gaya. Login ke baad SYNC dabayein.");
+    }
+
+    function renderAgentEvents(notConnected) {
+      const box = document.getElementById("gEvents");
+      if (!box) return;
+      if (notConnected) {
+        box.innerHTML = '<div class="agent-empty">Google connected nahi hai. CONNECT GOOGLE dabayein.</div>';
+        return;
+      }
+      if (!agentEventCache.length) {
+        box.innerHTML = '<div class="agent-empty">Koi upcoming event nahi.</div>';
+        return;
+      }
+      box.innerHTML = agentEventCache.map(ev => {
+        const when = ev.start ? new Date(ev.start) : null;
+        const label = when && !isNaN(when.getTime())
+          ? when.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true })
+          : "—";
+        return '<div class="agent-row"><span class="agent-when">' + escapeHtml(label) + '</span><span class="agent-title">' + escapeHtml(ev.summary || "Untitled") + '</span></div>';
+      }).join("");
+    }
+
+    async function syncCalendar(silent) {
+      if (!agentReady()) {
+        const s = document.getElementById("gStatus");
+        if (s) s.textContent = "NOT SET";
+        if (!silent) showToast("Agent server set nahi hai");
+        return [];
+      }
+      try {
+        const data = await agentFetch("/events", null, { max: "10" });
+        agentEventCache = Array.isArray(data.items) ? data.items : [];
+        document.getElementById("gStatus").textContent = data.connected ? "CONNECTED" : "CONNECT GOOGLE";
+        renderAgentEvents(data.connected === false);
+        if (!silent) showToast(agentEventCache.length + " calendar events");
+        return agentEventCache;
+      } catch (e) {
+        const s = document.getElementById("gStatus");
+        if (s) s.textContent = "OFFLINE";
+        if (!silent) showToast("Calendar sync fail: " + e.message);
+        return [];
+      }
+    }
+
+    async function createCalendarEvent(ev) {
+      const data = await agentFetch("/event", { method: "POST", body: JSON.stringify({ action: "create", event: ev }) });
+      await syncCalendar(true);
+      return data;
+    }
+    async function updateCalendarEvent(payload) {
+      const data = await agentFetch("/event", { method: "POST", body: JSON.stringify(Object.assign({ action: "update" }, payload)) });
+      await syncCalendar(true);
+      return data;
+    }
+    async function deleteCalendarEvent(payload) {
+      const data = await agentFetch("/event", { method: "POST", body: JSON.stringify(Object.assign({ action: "delete" }, payload)) });
+      await syncCalendar(true);
+      return data;
+    }
+
+    /* ---------- PHONE BRIDGE (MacroDroid / app webhook) ---------- */
+    function phoneBridge(act) {
+      const hook = String(lsGet("kira_hook", "") || "").trim();
+      if (!hook) return false;
+      try {
+        fetch(hook, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(act)
+        }).catch(() => {});
+        return true;
+      } catch (e) { return false; }
+    }
+
+    /* ---------- SCHEDULER ---------- */
+    function getSchedule() {
+      try {
+        const arr = JSON.parse(lsGet("kira_schedule", "[]"));
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return []; }
+    }
+    function saveSchedule(list) {
+      lsSet("kira_schedule", JSON.stringify(list.slice(-200)));
+      renderSchedule();
+    }
+    function addScheduled(item) {
+      const list = getSchedule();
+      item.id = item.id || "s" + Date.now() + Math.floor(Math.random() * 1000);
+      item.done = false;
+      list.push(item);
+      saveSchedule(list);
+      return item;
+    }
+    function clearSchedule() {
+      saveSchedule([]);
+      showToast("Schedule clear");
+    }
+    function renderSchedule() {
+      const box = document.getElementById("scheduleList");
+      if (!box) return;
+      const items = getSchedule().filter(i => !i.done).sort((a, b) => a.at - b.at);
+      if (!items.length) { box.innerHTML = '<div class="agent-empty">Koi scheduled kaam nahi.</div>'; return; }
+      box.innerHTML = items.slice(0, 8).map(it => {
+        const at = new Date(it.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true });
+        return '<div class="agent-row"><span class="agent-when">' + escapeHtml(at) + '</span><span class="agent-title">' + escapeHtml(it.label || it.kind || "Task") + '</span></div>';
+      }).join("");
+    }
+    function runScheduleTick() {
+      const list = getSchedule();
+      const now = Date.now();
+      let changed = false;
+      list.forEach(item => {
+        if (!item.done && item.at <= now) {
+          item.done = true;
+          changed = true;
+          fireScheduledItem(item);
+        }
+      });
+      if (changed) saveSchedule(list);
+    }
+    setInterval(runScheduleTick, 15000);
+
+    function postScheduleToServer(item) {
+      if (!agentReady()) return;
+      agentFetch("/schedule", {
+        method: "POST",
+        body: JSON.stringify({ at: item.at, kind: item.kind, payload: item })
+      }).catch(() => {});
+    }
+
+    function fireScheduledItem(item) {
+      const kind = item.kind || "reminder";
+      if (kind === "message") {
+        const sent = phoneBridge({ type: "send_message", to: item.to || "", text: item.text || "", channel: item.channel || "whatsapp" });
+        replyVoice((sent ? "Message bhej diya " : "Message ka time ho gaya, par phone bridge on nahi hai. ") + (item.to || "contact") + " ko.");
+        pushInboxLocal({ type: "sent", from: "KIRA", text: "Scheduled message to " + (item.to || "") + ": " + (item.text || "") });
+      } else if (kind === "alarm") {
+        phoneBridge({ type: "set_alarm", time: item.time || "" });
+        replyVoice("Alarm ka time ho gaya.");
+      } else if (kind === "calendar") {
+        createCalendarEvent(item.event || {})
+          .then(() => replyVoice("Scheduled meeting calendar me daal di hai."))
+          .catch(() => replyVoice("Calendar update fail hua."));
+      } else {
+        replyVoice(item.label || "Reminder");
+      }
+    }
+
+    /* ---------- CALL / MESSAGE INBOX ---------- */
+    function pushInboxLocal(entry) {
+      const list = agentInboxCache.slice();
+      list.push(Object.assign({ at: new Date().toISOString() }, entry));
+      agentInboxCache = list.slice(-30);
+      renderInbox();
+    }
+    async function syncInbox(announce) {
+      if (!agentReady()) {
+        if (announce) replyVoice("Agent server set nahi hai.");
+        return [];
+      }
+      try {
+        const data = await agentFetch("/inbox", null, { limit: "15" });
+        agentInboxCache = Array.isArray(data.items) ? data.items : [];
+        renderInbox();
+        if (announce) speakInbox();
+        return agentInboxCache;
+      } catch (e) {
+        if (announce) replyVoice("Inbox load nahi hua: " + e.message);
+        return [];
+      }
+    }
+    function renderInbox() {
+      const box = document.getElementById("inboxList");
+      if (!box) return;
+      if (!agentInboxCache.length) { box.innerHTML = '<div class="agent-empty">Koi naya message nahi.</div>'; return; }
+      box.innerHTML = agentInboxCache.slice(-8).reverse().map(it => {
+        const at = it.at ? new Date(it.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true }) : "";
+        const head = (it.type || "note") + " · " + (it.from || "unknown");
+        return '<div class="agent-row"><span class="agent-when">' + escapeHtml(at) + '</span><span class="agent-title">' + escapeHtml(head) + ' — ' + escapeHtml(it.text || "") + '</span></div>';
+      }).join("");
+    }
+    function inboxBriefing() {
+      const unseen = agentInboxCache.filter(i => !i.seen).length;
+      if (!unseen) return "";
+      agentInboxCache.forEach(i => { i.seen = true; });
+      return " Aapke paas " + unseen + " naya message hai. Bolo 'message aaya' to sunau.";
+    }
+    function speakInbox() {
+      if (!agentInboxCache.length) { replyVoice("Koi naya message ya call nahi hai."); return; }
+      const parts = agentInboxCache.slice(-3).map(it => (it.from || "unknown") + " se " + (it.type || "message") + ": " + (it.text || ""));
+      replyVoice("Aapke paas " + agentInboxCache.length + " message hain. " + parts.join(". "));
+    }
+
+    /* ---------- HINGLISH TIME PARSER ---------- */
+    function parseDateTime(text) {
+      const t = " " + String(text || "").toLowerCase() + " ";
+      const now = new Date();
+      const base = new Date(now.getTime());
+
+      const relMin = t.match(/(\d{1,3})\s*(minute|minutes|min|मिनट)/);
+      if (relMin) { base.setMinutes(base.getMinutes() + parseInt(relMin[1], 10)); return { ok: true, date: base }; }
+      const relHr = t.match(/(\d{1,2})\s*(hour|hours|ghante|ghanta|घंटे|घंटा)/);
+      if (relHr) { base.setHours(base.getHours() + parseInt(relHr[1], 10)); return { ok: true, date: base }; }
+
+      if (/\bkal\b|कल/.test(t)) base.setDate(base.getDate() + 1);
+      else if (/\bparso\b|\bparson\b|परसों/.test(t)) base.setDate(base.getDate() + 2);
+
+      let h = null;
+      let m = 0;
+      const withColon = t.match(/(\d{1,2}):(\d{2})/);
+      if (withColon) {
+        h = parseInt(withColon[1], 10);
+        m = parseInt(withColon[2], 10);
+      } else {
+        const withBaje = t.match(/(\d{1,2})\s*(baje|bajey|bje|o'clock|oclock|am|pm|बजे)/);
+        if (withBaje) h = parseInt(withBaje[1], 10);
+      }
+      if (h === null) return { ok: false, date: null };
+
+      const isPm = /(pm|shaam|sham|dopahar|raat|rat\b|evening|night|शाम|रात|दोपहर)/.test(t);
+      const isAm = /(am|subah|morning|सुबह)/.test(t);
+
+      if (/sava|सवा/.test(t) && !withColon) m = 15;
+      if (/paune|पौने/.test(t) && !withColon) { m = 45; h = h - 1; if (h < 0) h = 23; }
+
+      if (isPm && h < 12) h += 12;
+      if (isPm && h === 12 && /raat|night|रात/.test(t)) h = 0;
+      if (isAm && h === 12) h = 0;
+      if (!isPm && !isAm && h <= 11) {
+        if (h < now.getHours() || (h === now.getHours() && m <= now.getMinutes())) h += 12;
+      }
+      if (h > 23 || m > 59) return { ok: false, date: null };
+      base.setHours(h, m, 0, 0);
+      return { ok: true, date: base };
+    }
+
+    function describeWhen(d) {
+      return d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true });
+    }
+
+    function cleanEventTitle(cmd) {
+      return String(cmd || "")
+        .replace(/\b(hey\s*kira|kira)\b/gi, " ")
+        .replace(/(calendar me|calendar mein|calendar|meeting|appointment|event|lagao|lagado|lag do|banao|bana do|rakho|rakh do|add karo|add|create|set karo|set|kar do|kar dena|schedule karo|schedule)/gi, " ")
+        .replace(/\b(aaj|aj|kal|parso|parson|subah|dopahar|shaam|sham|raat|rat|baje|bajey|bje|am|pm|o'clock|oclock|baad|ko|ka|ki|ke|hai|hain|kar|karna|karni|dena|di|do|minute|minutes|min|ghante|ghanta|hour|hours|me|mein)\b/gi, " ")
+        .replace(/\d{1,2}(:\d{2})?/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    function findContact(name) {
+      const raw = String(lsGet("kira_contacts", "") || "");
+      const want = String(name || "").toLowerCase().trim();
+      if (!want) return null;
+      const lines = raw.split("\n");
+      for (const line of lines) {
+        const parts = line.split(":");
+        if (parts.length < 2) continue;
+        if (parts[0].trim().toLowerCase().includes(want)) {
+          return { name: parts[0].trim(), phone: parts[1].trim() };
+        }
+      }
+      return null;
+    }
+
+    function extractTargetName(cmd) {
+      const s = String(cmd || "");
+      const m = s.match(/([a-zA-Z\u0900-\u097F]{2,20})\s*(?:ko|को)\s*(?:message|msg|whatsapp|sms|मैसेज)/i);
+      if (!m) return "";
+      const name = m[1].toLowerCase();
+      if (/^(isko|use|usko|unhe|inko|them|him|her|isko|iske)$/.test(name)) {
+        const last = agentInboxCache.slice().reverse().find(i => i.from && i.from !== "KIRA");
+        return last ? last.from : "";
+      }
+      return m[1];
+    }
+
+    function extractMessageText(cmd) {
+      const s = String(cmd || "");
+      const m = s.match(/(?:ki|that|कि)\s+(.+)$/i);
+      if (m) return m[1].trim();
+      const after = s.match(/(?:message|msg|whatsapp|sms)\s*(?:ki|that)?\s*(.+)$/i);
+      return after ? after[1].trim() : s.trim();
+    }
+
+    /* ---------- LOCAL INTENTS (fast, no server think) ---------- */
+    function parseAgentIntent(cmd) {
+      const t = " " + String(cmd || "").toLowerCase().replace(/\s+/g, " ") + " ";
+
+      if (/(deactivate|band ho jao|band hoja|off ho jao|off hoja|system off|kira off|shutdown|बंद हो जाओ)/.test(t)) {
+        deactivateAgent();
+        return true;
+      }
+
+      if (/(message aaya|message aaye|koi message|notifications?|kisne call|call aaya|missed call|inbox|मैसेज आया|किसने कॉल)/.test(t)) {
+        syncInbox(false).then(() => speakInbox());
+        return true;
+      }
+
+      if (/(call uthao|phone uthao|call answer|call receive|कॉल उठाओ)/.test(t)) {
+        const ok = phoneBridge({ type: "call_answer" });
+        replyVoice(ok ? "Call utha rahi hoon." : "Call uthane ke liye phone bridge chalu karna hoga.");
+        return true;
+      }
+
+      if (/(call kaat|call end|phone rakho|कॉल काटो)/.test(t)) {
+        phoneBridge({ type: "call_end" });
+        replyVoice("Call end kar diya.");
+        return true;
+      }
+
+      if (/(instagram|इंस्टाग्राम)/.test(t)) {
+        const name = extractTargetName(cmd);
+        if (name) {
+          phoneBridge({ type: "instagram_dm", to: name, text: extractMessageText(cmd) });
+          replyVoice("Instagram par " + name + " ko message bhej rahi hoon.");
+        } else {
+          phoneBridge({ type: "open_app", app: "instagram" });
+          replyVoice("Instagram khol rahi hoon.");
+        }
+        return true;
+      }
+
+      if (/(message|msg|whatsapp|sms|मैसेज)/.test(t) && /(ko message|ko msg|ko whatsapp|ko sms|kar dena|bhej dena|send kar)/.test(t)) {
+        const when = parseDateTime(t);
+        if (when.ok) { scheduleMessageIntent(cmd, when.date); return true; }
+      }
+
+      if (/(alarm|अलार्म)/.test(t)) {
+        const when = parseDateTime(t);
+        if (when.ok) { setAlarmIntent(when.date); return true; }
+      }
+
+      if (/(calendar|meeting|appointment|event|schedule|reminder|dinner|lunch|breakfast|nashta|gym|party|interview|class|doctor|flight|birthday|मीटिंग|कैलेंडर)/.test(t)) {
+        const when = parseDateTime(t);
+        if (when.ok) { calendarIntent(cmd, when.date); return true; }
+        if (/(dikhao|batao|kya hai|list|upcoming|show|kya h)/.test(t)) { speakCalendar(); return true; }
+      }
+
+      return false;
+    }
+
+    function scheduleMessageIntent(cmd, when) {
+      const name = extractTargetName(cmd);
+      const contact = findContact(name);
+      const text = extractMessageText(cmd);
+      const to = contact ? contact.phone : (name || "");
+      const item = addScheduled({
+        at: when.getTime(),
+        kind: "message",
+        label: (contact ? contact.name : (name || "Contact")) + " ko message: " + text,
+        to: to,
+        text: text,
+        channel: /whatsapp/i.test(cmd) ? "whatsapp" : "sms"
+      });
+      postScheduleToServer(item);
+      replyVoice(describeWhen(when) + " par " + (contact ? contact.name : (name || "contact")) + " ko message bhej dungi.");
+      showToast("Scheduled: " + describeWhen(when));
+    }
+
+    function setAlarmIntent(when) {
+      const time = when.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false });
+      const label = "Alarm " + describeWhen(when);
+      const item = addScheduled({ at: when.getTime(), kind: "alarm", time: time, label: label });
+      postScheduleToServer(item);
+      phoneBridge({ type: "set_alarm", time: time });
+      replyVoice("Alarm " + describeWhen(when) + " par lag gaya.");
+    }
+
+    function calendarIntent(cmd, when) {
+      const title = cleanEventTitle(cmd) || "Meeting";
+      const dur = String(cmd).match(/(\d{1,2})\s*(ghante|hour|hours|घंटे)/);
+      const minutes = dur ? Math.max(15, parseInt(dur[1], 10) * 60) : 60;
+      const event = {
+        summary: title,
+        start: when.toISOString(),
+        end: new Date(when.getTime() + minutes * 60000).toISOString(),
+        description: "KIRA ne voice se banaya"
+      };
+      createCalendarEvent(event)
+        .then(() => replyVoice(describeWhen(when) + " ki \"" + title + "\" calendar me lag gayi hai."))
+        .catch(e => replyVoice("Calendar update nahi hua: " + e.message));
+    }
+
+    async function speakCalendar() {
+      const events = await syncCalendar(true);
+      if (!events.length) { replyVoice("Calendar me koi upcoming event nahi hai."); return; }
+      const first = events.slice(0, 3).map(ev => {
+        const d = ev.start ? new Date(ev.start) : null;
+        return (ev.summary || "Event") + (d && !isNaN(d.getTime()) ? " — " + describeWhen(d) : "");
+      });
+      replyVoice("Aapke " + events.length + " event hain. " + first.join(". "));
+    }
+
+    /* ---------- ACTION RUNNER (AI [ACTION:...] + voice intents) ---------- */
+    async function runAgentAction(act) {
+      try {
+        if (act.type === "notify") { replyVoice(act.text || "Notification"); return; }
+        if (act.type === "read_inbox") { await syncInbox(false); speakInbox(); return; }
+        if (act.type === "calendar_show") { await speakCalendar(); return; }
+
+        if (act.type === "calendar_create") {
+          const start = act.start ? new Date(act.start) : new Date(Date.now() + 3600000);
+          const end = act.end ? new Date(act.end) : new Date(start.getTime() + 3600000);
+          await createCalendarEvent({
+            summary: act.title || act.summary || "Meeting",
+            start: start.toISOString(),
+            end: end.toISOString(),
+            description: act.description || "",
+            location: act.location || ""
+          });
+          replyVoice("Event calendar me lag gaya: " + (act.title || act.summary || "Meeting"));
+          return;
+        }
+        if (act.type === "calendar_update") {
+          await updateCalendarEvent({
+            id: act.id || "",
+            match: act.match || act.title || "",
+            start: act.start || "",
+            end: act.end || "",
+            summary: act.summary || "",
+            description: act.description || ""
+          });
+          replyVoice("Calendar event update ho gaya.");
+          return;
+        }
+        if (act.type === "calendar_delete") {
+          await deleteCalendarEvent({ id: act.id || "", match: act.match || act.title || "" });
+          replyVoice("Calendar event delete ho gaya.");
+          return;
+        }
+        if (act.type === "schedule_message") {
+          const at = act.at ? new Date(act.at) : (act.whenHours ? new Date(Date.now() + act.whenHours * 3600000) : null);
+          if (!at) { replyVoice("Time samajh nahi aaya."); return; }
+          const item = addScheduled({
+            at: at.getTime(),
+            kind: "message",
+            to: act.to || "",
+            text: act.text || "",
+            channel: act.channel || "whatsapp",
+            label: (act.to || "Contact") + " ko message"
+          });
+          postScheduleToServer(item);
+          replyVoice(describeWhen(at) + " par message chala jayega.");
+          return;
+        }
+        if (act.type === "set_alarm" || act.type === "schedule_alarm") {
+          const at = act.at ? new Date(act.at) : new Date(Date.now() + 3600000);
+          setAlarmIntent(at);
+          return;
+        }
+        if (act.type === "alarm") {
+          const parts = String(act.time || "07:00").split(":");
+          const at = new Date();
+          at.setHours(parseInt(parts[0], 10) || 7, parseInt(parts[1], 10) || 0, 0, 0);
+          if (at.getTime() <= Date.now()) at.setDate(at.getDate() + 1);
+          setAlarmIntent(at);
+          return;
+        }
+        if (act.type === "call_answer" || act.type === "call_end" || act.type === "open_app" ||
+            act.type === "send_message" || act.type === "instagram_dm" || act.type === "instagram_open") {
+          const ok = phoneBridge(act);
+          showToast(ok ? "Phone bridge: " + act.type : "Phone bridge set nahi hai (MacroDroid webhook)");
+          return;
+        }
+      } catch (e) {
+        replyVoice("Action fail hua: " + (e && e.message ? e.message : "unknown"));
+      }
+    }
+
+    /* ---------- DEACTIVATE ---------- */
+    function deactivateAgent() {
+      agentOff = true;
+      document.getElementById("statusText").textContent = "KIRA OFF";
+      document.getElementById("micStateVal").textContent = "OFF";
+      document.getElementById("captionBox").textContent = "KIRA off hai. On karne ke liye HUD core par tap karein.";
+      speakFast("Theek hai Boss, main off ho rahi hoon.");
+      setTimeout(() => {
+        if (!agentOff) return;
+        isArmed = false;
+        isRecognizing = false;
+        if (recognition) { try { recognition.abort(); } catch (e) {} }
+        document.getElementById("statusText").textContent = "KIRA OFF";
+        document.getElementById("micStateVal").textContent = "OFF";
+        document.getElementById("micLevelBar").style.width = "0%";
+      }, 1600);
+    }
+
+    setTimeout(() => {
+      renderSchedule();
+      renderInbox();
+      if (agentReady()) {
+        const s = document.getElementById("gStatus");
+        if (s) s.textContent = "CONNECTING";
+        syncCalendar(true);
+      }
+    }, 1500);
+    setInterval(() => {
+      if (agentReady() && !document.hidden) syncInbox(false);
+    }, 120000);
+
+    /* ============================================================
        9. COMMAND MATRIX DRAWER CONTROLS
        ============================================================ */
     function openDrawer() {
@@ -1743,6 +2405,12 @@
       document.getElementById("voicePassInput").value = lsGet("kira_voice_pass", "Arvind Boss");
       document.getElementById("hookUrlInput").value = lsGet("kira_hook", "");
       document.getElementById("voiceModeSelect").value = lsGet("kira_voice_mode", "cloud");
+      document.getElementById("agentApiInput").value = lsGet("kira_google_api", "");
+      document.getElementById("agentKeyInput").value = lsGet("kira_agent_key", "");
+      document.getElementById("gStatus").textContent = agentReady() ? "READY" : "NOT SET";
+      renderAgentEvents();
+      renderSchedule();
+      renderInbox();
       document.getElementById("customAudioStatus").textContent = lsGet("kira_custom_welcome_audio", "") ? "✅ Custom Local Audio Active" : "Using Professional Female Voice";
       document.getElementById("commandDrawer").style.display = "flex";
     }
