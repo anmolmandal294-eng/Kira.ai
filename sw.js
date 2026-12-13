@@ -1,4 +1,31 @@
-self.addEventListener("install", (e) => self.skipWaiting());
-self.addEventListener("fetch", (e) => {
-  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+/* KIRA service worker — app shell cache. Worker/AI calls ko touch nahi karta. */
+const CACHE = "kira-shell-v1";
+const SHELL = ["./index.html", "./manifest.json", "./icon.svg"];
+
+self.addEventListener("install", event => {
+  self.skipWaiting();
+  event.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {}));
+});
+
+self.addEventListener("activate", event => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener("fetch", event => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  event.respondWith(
+    fetch(req)
+      .then(res => {
+        const copy = res.clone();
+        caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+        return res;
+      })
+      .catch(() =>
+        caches.match(req).then(hit => hit || caches.match("./index.html"))
+      )
+  );
 });
