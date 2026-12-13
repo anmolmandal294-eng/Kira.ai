@@ -736,7 +736,7 @@
     let consumedCount = 0;
     let lastResultsLength = 0;
     // Aakhri word ke baad itna wait, phir hi jawab
-    const END_OF_SPEECH_MS = 420;
+    const END_OF_SPEECH_MS = 140;
     // Password gate: page khulte hi KIRA khud password maangti hai
     let bootPrompted = false;
     let passPromptCount = 0;
@@ -946,7 +946,7 @@
       if (!mine.length) return false;
       let hit = 0;
       said.forEach(w => { if (mine.indexOf(w) !== -1) hit++; });
-      return hit / said.length >= 0.5;
+      return said.length >= 2 && (hit / said.length) >= 0.75;
     }
 
     // Boss ne beech me baat ki -> KIRA ruki aur naya order le liya
@@ -1193,9 +1193,17 @@
       }
 
       if (isLocked) {
-        document.getElementById("statusText").textContent = "LISTENING PASSWORD...";
-        document.getElementById("captionBox").textContent = "🎤 KIRA: Password kya hai Arvind Boss? Muh se boliye...";
-        speakFast("System locked hai Arvind Boss. Please apna voice password boliye.");
+        document.getElementById("statusText").textContent = "LOCKED — SPEAK PASSWORD";
+        document.getElementById("captionBox").textContent = "🔒 KIRA: Boss, apna voice password boliye...";
+        if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
+          if (KiraLiveAudio.connected && KiraLiveAudio.setupDone) {
+            KiraLiveAudio.sendTextTurn("System locked hai. Boss se bolo: 'Boss, access ke liye apna voice password boliye.'");
+          } else {
+            KiraLiveAudio.connect();
+          }
+        } else {
+          speakFast("System locked hai Arvind Boss. Please apna voice password boliye.");
+        }
         return;
       }
 
@@ -1276,22 +1284,27 @@
         latestTranscript = fullText;
         if (!fullText) return;
 
-        // BARGE-IN: KIRA bol rahi ho ya soch rahi ho, tab bhi Boss ka order sunte hain
+        // BARGE-IN: KIRA bol rahi ho ya soch rahi ho, Boss beech mein bole to turant chup hokar sunegi
         if (isSpeaking || isThinking || Date.now() < ignoreEchoUntil) {
           const said = fullText.toLowerCase().replace(/[^\w\u0900-\u097F\s]/g, "").trim();
+          if (!said) return;
           // 1. Rukne ka seedha order
           if (/^(stop|ruko|ruk jao|chup|chup raho|band|band karo|quiet|silence|रुको|चुप|बंद)$/.test(said)) {
             bargeIn("");
             return;
           }
-          // 2. Apni hi aawaaz (echo) ho to chhod do
+          // 2. Sirf exact speaker echo ho tabhi chhodo; naya shabd aate hi turant barge-in karo
           if (isEchoOfKira(fullText)) return;
-          // 3. Abhi soch rahi ho to ek shabd ka shor bhi naya order mana jata hai
-          if (!said) return;
-          // MIC FIX: bolte waqt ek shabd bhi turant pakadna hai (echo filter pehle chalta hai)
-          const wordCount = said.split(" ").filter(Boolean).length;
-          if (wordCount < 1) return;
-          bargeIn(said);
+          // 3. Turant playback roko, aur Boss ka poora vaakya khatam hone par (200ms) turant jawab do
+          cancelActiveWork();
+          interruptSpeechImmediately();
+          finalBuf = finalBuf || "";
+          interimBuf = fullText;
+          voiceEnergy = 0.9;
+          document.getElementById("statusText").textContent = "CAPTURING...";
+          document.getElementById("captionBox").innerHTML = '<span class="user-echo">🎤 ' + escapeHtml(fullText) + "</span>";
+          clearTimeout(silenceTimer);
+          silenceTimer = setTimeout(flushSpeech, 200);
           return;
         }
 
@@ -1302,7 +1315,7 @@
         // MIC FIX: adhoora vaakya (interim) ho to zyada wait, taaki beech ka pause
         // baat ko nahi kaate. Poora final vaakya ho to turant jawab.
         clearTimeout(silenceTimer);
-        const waitMs = interimBuf ? 900 : (finalBuf ? END_OF_SPEECH_MS : 700);
+        const waitMs = interimBuf ? 220 : (finalBuf ? END_OF_SPEECH_MS : 200);
         silenceTimer = setTimeout(flushSpeech, waitMs);
       };
 
@@ -1364,27 +1377,41 @@
       }
     }, 800);
 
-    // AUTO-SLEEP: 30s tak koi baat nahi -> standby (battery + API bachta hai)
-    // "Hey Kira" bolne par turant wapas live.
-    setInterval(() => {
-      if (isLocked || isDormant || agentOff) return;
-      if (isSpeaking || isThinking || liveCameraStream) return;
-      if (Date.now() - lastUserVoiceAt < 30000) return;
-      setDormant(true);
-    }, 5000);
+    // ALWAYS-ON LIVE ENGINE: Never force standby sleep automatically.
+    // KIRA stays 100% active & listening until Boss explicitly says "sleep kira" or taps off.
 
     window.addEventListener("pagehide", () => stopLiveCamera(false));
 
-    // FIX: tap ki zarurat nahi. Mic khud chalu hota hai.
-    function armMic() {
-      if (agentOff || isArmed) return;
-      initExclusiveMicEngine();
+    function bootLiveOrFallback() {
+      if (agentOff) return;
+      if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
+        if (!KiraLiveAudio.connected && !KiraLiveAudio.connecting) {
+          KiraLiveAudio.connect().then(ok => {
+            if (!ok) {
+              if (!isArmed) initExclusiveMicEngine();
+              askPasswordOnBoot();
+            }
+          });
+        }
+        return;
+      }
+      if (!isArmed) initExclusiveMicEngine();
+      askPasswordOnBoot();
     }
-    window.addEventListener("load", armMic);
+
+    function armMic() {
+      if (agentOff) return;
+      if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
+        bootLiveOrFallback();
+        return;
+      }
+      if (!isArmed) initExclusiveMicEngine();
+    }
+    window.addEventListener("load", () => setTimeout(bootLiveOrFallback, 300));
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) armMic();
+      if (!document.hidden) bootLiveOrFallback();
     });
-    // FIX: browser sound block karta hai to pehla tap audio chalu kar deta hai
+
     let pendingPlay = null;
     let audioUnlocked = false;
     document.addEventListener("pointerdown", () => {
@@ -1396,6 +1423,14 @@
           silent.play().catch(() => {});
         } catch (e) {}
       }
+      if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.outCtx && KiraLiveAudio.outCtx.state === "suspended") {
+        KiraLiveAudio.outCtx.resume().catch(() => {});
+      }
+      if (agentOff) {
+        agentOff = false;
+        document.getElementById("statusText").textContent = "CONNECTING LIVE...";
+      }
+      bootLiveOrFallback();
       if (!pendingPlay) return;
       const p = pendingPlay;
       pendingPlay = null;
@@ -1405,18 +1440,7 @@
         speakWithDeviceFemale("Yes Boss, jawab screen par likha hai, par phone ne sound rok diya hai.", p.finish);
       });
     }, { passive: true });
-
-    // Browser pehli baar permission rok de to agle touch par dobara try
-    document.addEventListener("pointerdown", () => {
-      if (agentOff) {
-        agentOff = false;
-        document.getElementById("statusText").textContent = "SAY \"HEY KIRA\"";
-      }
-      armMic();
-      // Page khulte hi password maango (tap ke baad, kyunki browser pehle sound rokta hai)
-      setTimeout(askPasswordOnBoot, 400);
-    }, { passive: true });
-    setTimeout(armMic, 200);
+    setTimeout(bootLiveOrFallback, 250);
 
     /* ============================================================
        6. SPEECH ROUTER (FUZZY PASSWORD + WAKE + CAMERA + INSTANT REPLY)
@@ -1494,25 +1518,18 @@
     }
 
     function verifySpokenPassword(spokenText) {
-      const targetPass = normalizeSpeech(getVoicePassword());
-      const cleaned = normalizeSpeech(spokenText);
-      const compact = v => v.replace(/\s+/g, "");
-      const targetCompact = compact(targetPass) || "arvindboss";
-
-      // FIX: password check ab saved password par based hai, hardcoded naam par nahi
-      const saysStoredPass = compact(cleaned).includes(targetCompact);
-      const isDefaultPass = targetCompact === "arvindboss";
-      const fuzzyDefault = isDefaultPass &&
-        /(arvind|aravind|अरविंद|अरविन्द)/i.test(cleaned) &&
-        /(boss|bose|bus|बॉस|बस|बोस)/i.test(cleaned);
-
-      if (saysStoredPass || fuzzyDefault) {
-        isLocked = false;
-        clearTimeout(passPromptTimer);
-        syncThemeColors(true);
-        document.getElementById("statusText").textContent = "KIRA ONLINE";
-        showToast("Access Granted — Welcome Arvind Boss");
-        playWelcomeGreeting();
+      if (checkPasswordSilent(spokenText)) {
+        if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
+          if (KiraLiveAudio.connected && KiraLiveAudio.setupDone) {
+            KiraLiveAudio.sendTextTurn("System unlock ho gaya hai. Ab khushi se bolo: 'Yes Boss, access granted. Welcome back Arvind Boss, main sun rahi hoon.'");
+          } else {
+            KiraLiveAudio.connect().then(ok => {
+              if (!ok) playWelcomeGreeting();
+            });
+          }
+        } else {
+          playWelcomeGreeting();
+        }
       } else {
         voiceEnergy = 0.45;
         document.getElementById("captionBox").innerHTML = '<span class="user-echo">Heard: "' + escapeHtml(spokenText) + '"</span>❌ Galat password hai. Dobara boliye, password kya hai?';
@@ -1579,7 +1596,16 @@
         return;
       }
       setDormant(!isDormant);
-      if (!isDormant) speakFast("Haan Boss, main active hoon.");
+      if (!isDormant) {
+        document.getElementById("captionBox").textContent = "Haan Boss, main active hoon. Boliye kya order hai?";
+        if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
+          KiraLiveAudio.connect().then(ok => {
+            if (ok && KiraLiveAudio.setupDone) {
+              KiraLiveAudio.sendTextTurn("Boss ne abhi active kiya hai. Turant bolo: 'Haan Boss, main active hoon. Boliye kya order hai?'");
+            }
+          });
+        }
+      }
     }
 
     // INSTANT local answers — network gaye bina, turant, human jaisi baat
@@ -1715,12 +1741,34 @@
       }
     }
 
+    function splitSpeechSentences(text) {
+      const clean = String(text || "").replace(/\s+/g, " ").trim();
+      if (!clean) return [];
+      const rawParts = clean.match(/[^.!?।\n]+[.!?।]?/g) || [clean];
+      const chunks = [];
+      let cur = "";
+      for (const p of rawParts) {
+        const seg = p.trim();
+        if (!seg) continue;
+        if ((cur + " " + seg).trim().length <= 140) {
+          cur = (cur + " " + seg).trim();
+        } else {
+          if (cur) chunks.push(cur);
+          cur = seg.slice(0, 180);
+        }
+      }
+      if (cur) chunks.push(cur);
+      return chunks;
+    }
+
     function speakWithDeviceFemale(text, onDone) {
       if (!("speechSynthesis" in window)) return onDone();
       speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(String(text).slice(0, 320));
+      const fullStr = String(text || "").slice(0, 900);
+      const chunks = splitSpeechSentences(fullStr);
+      if (!chunks.length) return onDone();
+
       const voices = speechSynthesis.getVoices();
-      // VOICE LOCK: pehli baar jo female voice mili wahi hamesha. System badle to aawaaz nahi badalti.
       const savedVoice = lsGet("kira_device_voice", "");
       const preferredFemale =
         (savedVoice ? voices.find(v => v.name === savedVoice) : null) ||
@@ -1728,34 +1776,74 @@
         voices.find(v => /en-IN/i.test(v.lang) && /female|neerja|heera|veena|google/i.test(v.name)) ||
         voices.find(v => /hi-IN|en-IN/i.test(v.lang)) ||
         voices[0];
-      if (preferredFemale) {
-        u.voice = preferredFemale;
-        // Sirf Hindi/Indian female voice ko lock karo, warna phone default badal jata hai
-        if (!savedVoice && preferredFemale.name && /hi-IN|en-IN/i.test(preferredFemale.lang)) {
-          lsSet("kira_device_voice", preferredFemale.name);
-        }
+      if (preferredFemale && !savedVoice && preferredFemale.name && /hi-IN|en-IN/i.test(preferredFemale.lang)) {
+        lsSet("kira_device_voice", preferredFemale.name);
       }
-      u.lang = preferredFemale && preferredFemale.lang ? preferredFemale.lang : "hi-IN";
-      u.pitch = 1;
-      u.rate = 1;
-      currentSpokenText = String(text || "");
 
-      // FIX: onend kabhi na aaye to bhi mic wapas chalu ho jata hai
+      currentSpokenText = fullStr;
       let done = false;
+      let idx = 0;
       const finish = () => {
         if (done) return;
         done = true;
         clearTimeout(safety);
         onDone();
       };
-      const safety = setTimeout(finish, Math.min(30000, text.length * 160 + 3000));
-      u.onend = finish;
-      u.onerror = finish;
-      speechSynthesis.speak(u);
+      const safety = setTimeout(finish, Math.min(45000, fullStr.length * 140 + 4000));
+
+      const speakNext = () => {
+        if (done || !isSpeaking || idx >= chunks.length) return finish();
+        speakingSince = Date.now(); // Keep watchdog alive across sentences
+        const u = new SpeechSynthesisUtterance(chunks[idx++]);
+        if (preferredFemale) u.voice = preferredFemale;
+        u.lang = preferredFemale && preferredFemale.lang ? preferredFemale.lang : "hi-IN";
+        u.pitch = 1.02;
+        u.rate = 1.06;
+        u.onend = () => {
+          if (!done && isSpeaking) speakNext();
+        };
+        u.onerror = () => {
+          if (!done && isSpeaking) speakNext();
+        };
+        speechSynthesis.speak(u);
+      };
+      speakNext();
+    }
+
+    function checkPasswordSilent(spokenText) {
+      const targetPass = normalizeSpeech(getVoicePassword());
+      const cleaned = normalizeSpeech(spokenText);
+      const compact = v => v.replace(/\s+/g, "");
+      const targetCompact = compact(targetPass) || "arvindboss";
+
+      const saysStoredPass = compact(cleaned).includes(targetCompact);
+      const isDefaultPass = targetCompact === "arvindboss";
+      const fuzzyDefault = isDefaultPass &&
+        /(arvind|aravind|अरविंद|अरविन्द)/i.test(cleaned) &&
+        /(boss|bose|bus|बॉस|बस|बोस)/i.test(cleaned);
+
+      if (saysStoredPass || fuzzyDefault) {
+        isLocked = false;
+        clearTimeout(passPromptTimer);
+        syncThemeColors(true);
+        document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
+        document.getElementById("captionBox").textContent = "Yes Boss, access granted. Welcome back Arvind Boss, main sun rahi hoon.";
+        showToast("Access Granted — Welcome Arvind Boss");
+        return true;
+      }
+      return false;
     }
 
     async function speakFast(text) {
       const message = String(text == null ? "" : text);
+      // SINGLE VOICE LOCK: Only Gemini Live Audio (Aoede) speaks!
+      // All other workers/agents work silently and hand their output text to Aoede.
+      if (typeof KiraLiveAudio !== "undefined" && KiraLiveAudio.isEnabled()) {
+        if (KiraLiveAudio.connected && KiraLiveAudio.setupDone) {
+          KiraLiveAudio.sendTextTurn("Boss ko yeh baat apni Aoede aawaaz mein seedha bolkar sunao: " + message);
+          return;
+        }
+      }
       interruptSpeechImmediately();
       isSpeaking = true;
       speakingSince = Date.now();
@@ -1805,7 +1893,7 @@
           headers: { "Content-Type": "application/json" },
           signal: speechAbortController.signal,
           body: JSON.stringify({
-            text: message.slice(0, 320),
+            text: message.slice(0, 600),
             colabUrl: savedColabUrl,
             colabKey: savedColabKey
           })
@@ -2229,9 +2317,11 @@
       return data || {};
     }
 
+    let suppressLiveRelay = false;
     function replyVoice(text) {
       const msg = ensureBossOpener(text);
       document.getElementById("captionBox").textContent = msg;
+      if (suppressLiveRelay) return;
       speakFast(msg);
     }
 
@@ -2324,29 +2414,57 @@
       } catch (e) { return false; }
     }
 
-    /* ---------- APP OPENER (bina bridge ke bhi app khulti hai) ---------- */
+    /* ---------- INSTANT APP OPENER (Android Chrome Scheme + Intent + Instant Tab) ---------- */
+    const APP_SCHEME = {
+      instagram: "instagram://app",
+      whatsapp: "whatsapp://send",
+      youtube: "vnd.youtube://",
+      telegram: "tg://resolve",
+      facebook: "fb://feed",
+      gmail: "googlegmail://",
+      spotify: "spotify://",
+      maps: "geo:0,0?q=",
+      phone: "tel:"
+    };
+
     function openApp(rawName) {
       const key = String(rawName || "").toLowerCase().trim();
-      // 1. MacroDroid bridge ho to wahi sabse pukhta raasta
       phoneBridge({ type: "open_app", app: key });
 
-      if (key === "camera") { startLiveCamera("environment", true); return true; }
+      if (key === "camera") { startLiveCamera("environment", false); return true; }
       const pkg = APP_PACKAGE[key];
       const web = APP_WEB[key];
-      if (!pkg && !web) { showToast("App bridge par bheja: " + key); return false; }
+      const scheme = APP_SCHEME[key];
+      if (!pkg && !web && !scheme) { showToast("App bridge par bheja: " + key); return false; }
 
       const isAndroid = /Android/i.test(navigator.userAgent);
-      if (isAndroid && pkg) {
-        // Android intent URL seedha app kholta hai
-        window.location.href = "intent://#Intent;package=" + pkg + ";end";
+      if (isAndroid) {
+        // Method 1: Direct custom URI scheme via hidden anchor click (bypasses async gesture block on Chrome)
+        if (scheme) {
+          try {
+            const a = document.createElement("a");
+            a.href = scheme;
+            a.style.display = "none";
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => a.remove(), 300);
+          } catch (e) {}
+        }
+        // Method 2: Android Intent fallback with S.browser_fallback_url so Chrome opens app or web seamlessly!
+        if (pkg) {
+          const fallbackParam = web ? ";S.browser_fallback_url=" + encodeURIComponent(web) : "";
+          setTimeout(() => {
+            if (document.visibilityState === "visible") {
+              window.location.href = "intent://#Intent;package=" + pkg + fallbackParam + ";end";
+            }
+          }, 250);
+        } else if (web) {
+          window.open(web, "_blank");
+        }
+      } else if (web) {
+        window.open(web, "_blank");
       }
-      // App na khule to 1.4s baad web version
-      if (web) {
-        setTimeout(() => {
-          if (document.visibilityState === "visible") window.location.href = web;
-        }, 1400);
-      }
-      showToast((APP_LABEL[key] || key) + " khol rahi hoon");
+      showToast("Opening " + (APP_LABEL[key] || key) + "...");
       return true;
     }
 
@@ -2917,10 +3035,10 @@
 
   <script>
     /* ============================================================
-       10. GEMINI MULTIMODAL LIVE AUDIO WEBSOCKET ENGINE (v3 — Conflict-Free)
-       - Releases browser SpeechRecognition cleanly while Live WS is active so Android mic never conflicts
-       - Streams 16kHz PCM audio to Gemini Live & plays 24kHz Aoede human female voice
-       - Supports Gemini Live Function/Tool Calling for all phone, camera, calendar & alarm tasks!
+       10. GEMINI MULTIMODAL LIVE AUDIO WEBSOCKET ENGINE (v4 — Ultra-Low Latency + Instant Barge-In)
+       - Low-latency 1024-sample audio frames (~64ms) instead of 4096 (~256ms)
+       - Explicit realtimeInputConfig automaticActivityDetection with START/END sensitivity HIGH & 250ms silence duration
+       - Instant local barge-in detection on mic RMS + graceful WS auto-reconnect on unexpected drop
        ============================================================ */
     const KiraLiveAudio = {
       ws: null,
@@ -2933,6 +3051,8 @@
       playQueue: [],
       nextPlayTime: 0,
       setupDone: false,
+      bargeCooldownUntil: 0,
+      autoReconnect: true,
 
       isEnabled() {
         return lsGet("kira_voice_mode", "live") === "live";
@@ -2952,10 +3072,11 @@
       },
 
       async connect() {
-        if (this.connected || this.connecting || isLocked || agentOff) return false;
+        if (this.connected || this.connecting || agentOff) return false;
         if (!this.isEnabled()) return false;
         this.connecting = true;
         this.setupDone = false;
+        this.autoReconnect = true;
 
         try {
           const data = await agentFetch("/live-token");
@@ -2967,7 +3088,9 @@
 
           this.pauseBrowserSR();
 
-          this.outCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+          if (!this.outCtx || this.outCtx.state === "closed") {
+            this.outCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+          }
           if (this.outCtx.state === "suspended") await this.outCtx.resume();
 
           this.micStream = await navigator.mediaDevices.getUserMedia({
@@ -2985,7 +3108,7 @@
             const timer = setTimeout(() => {
               try { ws.close(); } catch (e) {}
               reject(new Error("Live WS timeout"));
-            }, 10000);
+            }, 9000);
 
             ws.onopen = () => {
               clearTimeout(timer);
@@ -3005,8 +3128,31 @@
                       voiceConfig: { prebuiltVoiceConfig: { voiceName: data.voice || "Aoede" } }
                     }
                   },
+                  realtimeInputConfig: {
+                    automaticActivityDetection: {
+                      disabled: false,
+                      startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+                      endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+                      prefixPaddingMs: 80,
+                      silenceDurationMs: 260
+                    }
+                  },
                   tools: [{
                     functionDeclarations: [
+                      {
+                        name: "verify_voice_password",
+                        description: "Verify the spoken voice password when the system is locked.",
+                        parameters: {
+                          type: "OBJECT",
+                          properties: {
+                            spoken_password: {
+                              type: "STRING",
+                              description: "The exact password spoken by the user (expected: '" + getVoicePassword() + "')"
+                            }
+                          },
+                          required: ["spoken_password"]
+                        }
+                      },
                       {
                         name: "execute_kira_task",
                         description: "Execute any device, camera, app, alarm, WhatsApp/SMS message, call, Google Calendar event, or coding/research task requested by Arvind Boss.",
@@ -3015,7 +3161,7 @@
                           properties: {
                             command: {
                               type: "STRING",
-                              description: "Exact task or command in Hinglish/English (e.g., 'camera on', 'kal 5 baje meeting rakho', 'subah 7 baje alarm lagao', 'instagram kholo', 'Swati ko WhatsApp karo ki main aa raha hoon')"
+                              description: "Exact task or command in Hinglish/English"
                             }
                           },
                           required: ["command"]
@@ -3028,10 +3174,12 @@
                       text: [
                         "Tum KIRA ho — Arvind Boss ki sharp, warm, natural human-like personal female executive assistant.",
                         "Current Time (India): " + localTime,
+                        "System Lock Status: " + (isLocked ? "LOCKED (Password required: '" + getVoicePassword() + "')" : "UNLOCKED"),
                         "Mandatory Rules:",
-                        "1. Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
-                        "2. Bilkul asli insaan ki tarah chhote, natural aur clear Hinglish vaakyon mein baat karo. Robot jaisa lamba bhashan mat do.",
-                        "3. Jab bhi Arvind Boss koi bhi task ya action bolein (jaise camera on/off/scan, alarm lagana, WhatsApp/SMS/call karna, app kholna, calendar event banana/dekhna, ya code likhna), to TURANT `execute_kira_task` tool call karo aur saath mein chhota jawab do.",
+                        "1. LOCKED MODE: Agar system LOCKED hai, to sabse pehle Boss se unka voice password maango ('Boss, access ke liye apna voice password boliye.'). Jab tak Boss sahi password ('" + getVoicePassword() + "') na bolein, koi bhi task mat karo aur sirf password maango. Jaise hi Boss password bolein, TURANT `verify_voice_password` tool call karo.",
+                        "2. UNLOCKED MODE: Har jawab ki shuruat 'Yes Boss,' ya 'Haan Boss,' se karo.",
+                        "3. Bilkul asli insaan ki tarah chhote, natural aur clear Hinglish vaakyon mein baat karo. Normal sawal ka jawab 1-2 chhote sentences mein do.",
+                        "4. MANDATORY TOOL RULE: Jab bhi Arvind Boss kisi bhi app ko kholne (Instagram, WhatsApp, YouTube, Gmail, Spotify, Maps, Chrome, Settings, Phone), camera on/off/scan, alarm, message, call, calendar, ya code ke liye bolein, to bina soche TURANT `execute_kira_task` tool call karo. Kabhi mat kaho ki tum app nahi khol sakti—tool call karte hi app khul jayegi.",
                         "Live Telemetry: " + liveBatterySummary + " | " + liveWeatherSummary,
                         "Active Projects: " + projs,
                         contacts ? ("Saved Contacts: " + contacts) : "",
@@ -3055,26 +3203,78 @@
                   document.body.classList.add("mic-live");
                   document.getElementById("micStateVal").textContent = "LIVE WS";
                   document.getElementById("micLevelBar").style.width = "100%";
-                  document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
-                  document.getElementById("voiceEngineDiag").textContent = "Active Voice: Gemini Live Human (Aoede WS)";
-                  document.getElementById("captionBox").textContent = "🎙️ KIRA Live Connected — Boliye Boss, main sun rahi hoon...";
+                  document.getElementById("voiceEngineDiag").textContent = "Active Voice: Gemini Live Human (Aoede WS — Single Unified Voice)";
+                  if (isLocked) {
+                    document.getElementById("statusText").textContent = "LOCKED — SPEAK PASSWORD";
+                    document.getElementById("captionBox").textContent = "🔒 KIRA Live: Boss, apna voice password boliye...";
+                    this.sendTextTurn("System abhi locked hai. Boss se abhi bolkar unka voice password maango.");
+                  } else {
+                    document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
+                    document.getElementById("captionBox").textContent = "🎙️ KIRA Live Connected — Boliye Boss, main sun rahi hoon...";
+                  }
                   return;
                 }
 
                 if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
                   const responses = [];
                   for (const fc of msg.toolCall.functionCalls) {
-                    if (fc.name === "execute_kira_task" && fc.args && fc.args.command) {
-                      const taskCmd = String(fc.args.command);
-                      showToast("Task: " + taskCmd);
-                      if (!parseAgentIntent(taskCmd)) {
-                        executeAgentCommand(taskCmd);
-                      }
+                    if (fc.name === "verify_voice_password" && fc.args) {
+                      const spokenPass = String(fc.args.spoken_password || "");
+                      const unlockedNow = checkPasswordSilent(spokenPass);
                       responses.push({
                         id: fc.id,
                         name: fc.name,
-                        response: { result: "Task executed: " + taskCmd }
+                        response: {
+                          result: unlockedNow
+                            ? "UNLOCKED! Welcome back Arvind Boss. Now say 'Yes Boss, access granted. Welcome back Arvind Boss, boliye kya order hai?' in your Aoede voice."
+                            : "WRONG PASSWORD. Ask Boss to repeat the voice password."
+                        }
                       });
+                    } else if (fc.name === "execute_kira_task" && fc.args && fc.args.command) {
+                      if (isLocked) {
+                        responses.push({
+                          id: fc.id,
+                          name: fc.name,
+                          response: { result: "DENIED: System is locked. Ask Boss for voice password first." }
+                        });
+                      } else {
+                        const taskCmd = String(fc.args.command);
+                        showToast("⚡ " + taskCmd);
+                        suppressLiveRelay = true;
+                        let handledLocally = false;
+                        try {
+                          // Handle direct camera commands inside tool call too
+                          if (/(camera\s*off|camera\s*band|close\s*camera|कैमरा\s*बंद)/i.test(taskCmd)) {
+                            stopLiveCamera(false);
+                            handledLocally = true;
+                          } else if (/(front\s*camera|selfie\s*camera|फ्रंट\s*कैमरा)/i.test(taskCmd)) {
+                            startLiveCamera("user", false);
+                            handledLocally = true;
+                          } else if (/(camera\s*on|open\s*camera|camera\s*chalao|camera\s*kholo|कैमरा\s*ऑन|कैमरा\s*खोलो)/i.test(taskCmd)) {
+                            startLiveCamera("environment", false);
+                            handledLocally = true;
+                          } else if (/(scan|dekho\s*kya\s*hai|देखो\s*क्या\s*है)/i.test(taskCmd)) {
+                            scanLiveCameraFrame(taskCmd);
+                            handledLocally = true;
+                          } else {
+                            handledLocally = parseAgentIntent(taskCmd);
+                          }
+                        } finally {
+                          suppressLiveRelay = false;
+                        }
+                        if (!handledLocally) {
+                          executeAgentCommand(taskCmd);
+                        }
+                        responses.push({
+                          id: fc.id,
+                          name: fc.name,
+                          response: {
+                            result: handledLocally
+                              ? "SUCCESS: Action '" + taskCmd + "' executed immediately on device. Confirm to Boss in 1 short sentence."
+                              : "DISPATCHED: Task '" + taskCmd + "' sent to background specialist engine. Confirm to Boss briefly."
+                          }
+                        });
+                      }
                     }
                   }
                   if (responses.length && this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -3083,9 +3283,11 @@
                   return;
                 }
 
+                // Server-confirmed barge-in interruption
                 if (msg.serverContent && msg.serverContent.interrupted) {
                   this.stopPlayback();
                   isSpeaking = false;
+                  speakingSince = 0;
                   voiceEnergy = 0.7;
                   document.getElementById("statusText").textContent = "LISTENING BOSS...";
                   return;
@@ -3108,6 +3310,8 @@
                 }
 
                 if (msg.serverContent && msg.serverContent.turnComplete) {
+                  // Only reset speaking flag after queued audio actually finishes playing
+                  const remainingMs = this.outCtx ? Math.max(0, (this.nextPlayTime - this.outCtx.currentTime) * 1000) : 0;
                   setTimeout(() => {
                     if (this.playQueue.length === 0) {
                       isSpeaking = false;
@@ -3116,7 +3320,7 @@
                         document.getElementById("statusText").textContent = "KIRA LIVE VOICE";
                       }
                     }
-                  }, 250);
+                  }, Math.round(remainingMs) + 120);
                 }
               } catch (e) {}
             };
@@ -3128,7 +3332,8 @@
               reject(new Error("Live WS error"));
             };
 
-            ws.onclose = (ev) => {
+            ws.onclose = () => {
+              const wasSetup = this.setupDone;
               this.connected = false;
               this.connecting = false;
               this.setupDone = false;
@@ -3136,7 +3341,10 @@
               this.resumeBrowserSR();
               if (!isLocked && !isDormant && !agentOff) {
                 document.getElementById("statusText").textContent = "KIRA ONLINE";
-                if (ev && ev.reason) showToast("Live WS closed: " + ev.reason);
+                // Auto-reconnect seamlessly if dropped mid-session
+                if (wasSetup && this.autoReconnect && this.isEnabled()) {
+                  setTimeout(() => this.connect(), 1200);
+                }
               }
             };
           });
@@ -3146,7 +3354,6 @@
           this.connecting = false;
           this._stopMicStream();
           this.resumeBrowserSR();
-          showToast("Live fallback mode active");
           return false;
         }
       },
@@ -3167,14 +3374,15 @@
         try {
           this.inCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
           const source = this.inCtx.createMediaStreamSource(this.micStream);
-          const processor = this.inCtx.createScriptProcessor(4096, 1, 1);
+          // 1024 buffer (~64ms latency instead of 256ms) for instant voice response & barge-in
+          const processor = this.inCtx.createScriptProcessor(1024, 1, 1);
           source.connect(processor);
           processor.connect(this.inCtx.destination);
           this.processor = processor;
 
           processor.onaudioprocess = (e) => {
             if (!this.connected || !this.setupDone || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-            if (isDormant || isLocked || agentOff) return;
+            if (isDormant || agentOff) return;
             const f32 = e.inputBuffer.getChannelData(0);
             let sum = 0;
             const i16 = new Int16Array(f32.length);
@@ -3184,9 +3392,17 @@
               i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
             }
             const rms = Math.sqrt(sum / f32.length);
-            if (rms > 0.02) {
+            if (rms > 0.025) {
               voiceEnergy = Math.min(1, rms * 6);
               lastUserVoiceAt = Date.now();
+              // Instant local barge-in when Boss speaks loudly while KIRA is talking
+              if (isSpeaking && rms > 0.065 && Date.now() > this.bargeCooldownUntil) {
+                this.bargeCooldownUntil = Date.now() + 900;
+                this.stopPlayback();
+                isSpeaking = false;
+                speakingSince = 0;
+                document.getElementById("statusText").textContent = "LISTENING BOSS...";
+              }
             }
             let bin = "";
             const bytes = new Uint8Array(i16.buffer);
@@ -3251,6 +3467,7 @@
       },
 
       disconnect() {
+        this.autoReconnect = false;
         this.stopPlayback();
         this._stopMicStream();
         if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; }
@@ -3278,7 +3495,7 @@
       const wasLocked = isLocked;
       _origVerifyPass(spokenText);
       if (wasLocked && !isLocked && KiraLiveAudio.isEnabled()) {
-        setTimeout(() => KiraLiveAudio.connect(), 2200);
+        setTimeout(() => KiraLiveAudio.connect(), 1600);
       }
     };
 
@@ -3294,8 +3511,19 @@
 
     const _origLockSystem = lockSystem;
     lockSystem = function () {
-      KiraLiveAudio.disconnect();
-      _origLockSystem();
+      isLocked = true;
+      isDormant = false;
+      stopLiveCamera(false);
+      syncThemeColors(false);
+      document.body.classList.remove("state-dormant");
+      closeDrawer();
+      document.getElementById("statusText").textContent = "LOCKED — SPEAK PASSWORD";
+      document.getElementById("captionBox").textContent = "🔒 Tactical Core Locked. Unlock karne ke liye voice password boliye.";
+      if (KiraLiveAudio.connected && KiraLiveAudio.setupDone) {
+        KiraLiveAudio.sendTextTurn("System ab lock ho gaya hai. Boss se bolo: 'Yes Boss, system lock kar diya hai. Unlock karne ke liye password boliye.'");
+      } else {
+        KiraLiveAudio.connect();
+      }
     };
 
     const _origDeactivate = deactivateAgent;
