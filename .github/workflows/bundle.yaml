@@ -14,8 +14,9 @@ jobs:
 
       - name: Generate Android project
         run: |
-          mkdir -p app/src/main/java/com/arvind/kira app/src/main/res/values app/src/main/assets
+          mkdir -p app/src/main/java/com/arvind/kira app/src/main/res/values app/src/main/res/mipmap-xxxhdpi app/src/main/assets
           cp -f index.html app/src/main/assets/index.html
+          if [ -f icon-512.png ]; then cp -f icon-512.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png; else python3 -c "import base64; open('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='))"; fi
 
           cat << 'EOF' > settings.gradle
           pluginManagement {
@@ -103,6 +104,7 @@ jobs:
               <uses-feature android:name="android.hardware.camera" android:required="false" />
               <application
                   android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
                   android:label="KIRA"
                   android:supportsRtl="true"
                   android:theme="@style/KiraTheme"
